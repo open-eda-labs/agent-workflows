@@ -62,9 +62,9 @@ spec:
             value: "{{workflow.parameters.event-ref}}"
           - name: TRACEPARENT
             value: "{{workflow.parameters.traceparent}}"
-          # Suposição: Service `minio` no namespace `storage`, sem TLS (ainda não existe no lab-infra).
+          # MinIO do lab-infra (namespace lab), sem TLS dentro do cluster.
           - name: S3_ENDPOINT
-            value: minio.storage.svc:9000
+            value: minio.lab.svc:9000
           - name: S3_SECURE
             value: "0"
           - name: S3_ACCESS_KEY
@@ -100,9 +100,9 @@ spec:
         image: ghcr.io/open-eda-labs/alert-triage-steps:0.1.0
         command: [python, -m, steps.triage.triage]
         env:
-          # Suposição: Ollama no host do k3s (json_schema); para o NIM use json_object (ADR-0013).
+          # Ollama no Windows, pelo Service `ollama` que o `make up` do lab-infra aponta para o host (ADR-0004); json_schema; para o NIM, json_object (ADR-0013).
           - name: BASE_URL
-            value: http://ollama.ai-gateway.svc:11434/v1
+            value: http://ollama.argo.svc:11434/v1
           - name: MODEL
             value: triage
           - name: RESPONSE_FORMAT
