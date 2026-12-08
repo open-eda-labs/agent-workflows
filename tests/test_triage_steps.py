@@ -157,6 +157,11 @@ def test_fixture_collector_valor_e_padrao(tmp_path):
     assert c.collect("r", "loki", "q1").value == collect.NO_RESULTS
 
 
+def test_fixture_vazia_e_sem_resultados(tmp_path):
+    (tmp_path / "r.yaml").write_text("")
+    assert collect.FixtureCollector(tmp_path).collect("r", "prometheus", "q1").value == collect.NO_RESULTS
+
+
 def test_gather_regra_desconhecida_e_arquivo_ausente(tmp_path):
     c = collect.FixtureCollector(tmp_path)
     assert collect.gather("sem-regra", REGISTRY, c) == {"failure": "collector_error"}

@@ -29,7 +29,7 @@ class FixtureCollector:
         self.directory = pathlib.Path(directory)
 
     def collect(self, rule_id, collector, query_id):
-        values = yaml.safe_load((self.directory / f"{rule_id}.yaml").read_text(encoding="utf-8"))
+        values = yaml.safe_load((self.directory / f"{rule_id}.yaml").read_text(encoding="utf-8")) or {}
         return Evidence(collector=collector, query_id=query_id, value=values.get(collector, {}).get(query_id, NO_RESULTS))
 
 

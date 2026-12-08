@@ -26,6 +26,9 @@ spec:
   volumes:
     - name: tmp
       emptyDir: {}
+  # Mantém o /work de um Workflow que falhou, para `argo retry` reaproveitar a saída dos passos anteriores.
+  volumeClaimGC:
+    strategy: OnWorkflowSuccess
   # Os passos trocam arquivos por este volume (/work): o laboratório não tem artifact repository.
   volumeClaimTemplates:
     - metadata:
@@ -109,6 +112,8 @@ spec:
               secretKeyRef:
                 name: alert-triage-model
                 key: key
+                # Ollama não pede chave: sem o Secret, a chave fica vazia
+                optional: true
         securityContext: *restricted
         volumeMounts: *mounts
     - name: publish
