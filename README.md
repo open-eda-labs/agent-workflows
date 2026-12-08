@@ -4,7 +4,7 @@ WorkflowEventBinding e WorkflowTemplate de triagem, CronWorkflow vuln-scan e Wor
 
 ## Estado
 
-Vuln fixer redesenhado pelo [ADR-0005](https://github.com/open-eda-labs/open-eda-labs.github.io/blob/main/docs/adr/0005-correcao-total-e-regra-de-ouro.md) (correção na última release e regra de ouro); a triagem (P3) segue sem implementação. Etapas do plano: P3, P5. Decisões relacionadas: D-05, D-11, D-28, D-30, D-31, D-41, ADR-0005.
+Vuln fixer redesenhado pelo [ADR-0005](https://github.com/open-eda-labs/open-eda-labs.github.io/blob/main/docs/adr/0005-correcao-total-e-regra-de-ouro.md) (correção na última release e regra de ouro); a triagem (P3) tem o `WorkflowTemplate` `alert-triage` ([ADR-0013](https://github.com/open-eda-labs/open-eda-labs.github.io/blob/main/docs/adr/0013-alert-triage-template-e-evidencia.md)), ainda não exercitado em cluster. Etapas do plano: P3, P5. Decisões relacionadas: D-05, D-11, D-28, D-30, D-31, D-41, ADR-0005, ADR-0013.
 
 Resultado da medição real do novo desenho sobre os três repositórios do app: [docs/fix-measurement.md](docs/fix-measurement.md).
 
@@ -24,8 +24,10 @@ As regras do laboratório valem para todos os repositórios e estão no [perfil 
 | `steps/fix/` | Última release dos pacotes acusados no `demo-parent` (`versions-maven-plugin` 2.19.1), parent, lib e service nessa ordem, com build, testes e re-scan; laço de feedback, gancho N2; volta ao SHA do scan; `patch.diff` por repositório, `result.json`, `fixes/` e `recommendations/` em `/work/fix`. Rodada de release (ver abaixo): lê as tags `vX.Y.Z` de parent e lib e, com release nova, só o serviço sobe |
 | `steps/publish/` | Único passo com credencial: valida os patches (`check_patches`), depois abre um PR draft por repositório com patch (parent, lib e service; o patch do serviço só existe na rodada de release) no SHA do scan, com token curto de GitHub App, em um branch determinístico; completa as recommendations com `pr_opened`. Em `DRY_RUN=1` não usa a rede |
 | `steps/notify/` | Aviso por rodada no Slack por incoming webhook, "Revisar PR" como links em texto (D-41) |
+| `steps/triage/` | Os quatro passos da triagem (`load`, `collect`, `triage`, `publish`), em `/work`; ver "Triagem (alert-triage)" abaixo |
 | `steps/common.py` | Validação pelos schemas, montagem da recommendation, POST com `DRY_RUN` |
-| `workflows/` | `CronWorkflow` `vuln-scan` (chama o fix por `templateRef`), `WorkflowTemplate` `vuln-fix`, `rbac.yaml` (conta do executor do Argo) e `maven-settings.yaml` (ConfigMap com o `settings.xml` do GitHub Packages, sem valor secreto) |
+| `workflows/` | `WorkflowTemplate` `alert-triage`, `CronWorkflow` `vuln-scan` (chama o fix por `templateRef`), `WorkflowTemplate` `vuln-fix`, `rbac.yaml` (conta do executor do Argo) e `maven-settings.yaml` (ConfigMap com o `settings.xml` do GitHub Packages, sem valor secreto) |
+| `Dockerfile.triage` | Imagem dos passos da triagem: `python:3.13-slim` por digest, `requirements-triage.txt` (`minio`, `triage-eval` por commit completo), usuário 10001 |
 | `Dockerfile` | Imagem única dos quatro passos, `FROM` a imagem do harness do [agent-step-images](https://github.com/open-eda-labs/agent-step-images) (JDK 21, Maven 3.9.11, Cline CLI e o `n2-adapter`), mais OSV-Scanner 2.7.1 e Python com as libs de runtime pinadas |
 | `tests/` | pytest; `tests/contract/` tem cópia dos schemas, `tests/fixtures/` a saída real do osv-scanner |
 | `docs/fix-measurement.md` | Medição real do desenho atual |
@@ -48,7 +50,7 @@ python3 -m venv ~/.venvs/agent-workflows
 
 `requirements.txt` é só o que a imagem usa em runtime; o `pytest` está em `requirements-dev.txt`. O pytest cobre: a transformação OSV para evento (saída real do osv-scanner 2.7.1; `manifest_path` com raiz symlink; um `traceparent` por rodada), a montagem da recommendation, a exclusão de pré-release, a seleção e o agrupamento das unidades, a maior tag estável (sem pré-release nem tag fora do padrão) e a comparação com o pom do serviço e da lib, a rodada de release com executor falso (patch verde só do serviço, quebra sem gancho sem patch do serviço, gancho N2), os comandos do plugin e a retentativa única do `mvn`, o laço do `fix` com executor falso (build que falha, falha só na combinação com bisseção, fallback guloso quando as voltas acabam, nada fecha, volta ao SHA do scan, gancho N2 com patch, com falha, com saída diferente de zero e com timeout, `level: N2`), o validador de patch, o corpo do PR e o `publish` (clone no SHA, `git apply`, commit e push contra remotos locais, PR simulado, branch determinístico, PR já aberto, `DRY_RUN` sem rede) e o `notify`.
 
-Lint: o do CI é o workflow reutilizável da org. Localmente, `yamllint --strict` com a configuração da org e `argo lint --offline workflows/vuln-scan.yaml workflows/vuln-fix.yaml`.
+Lint: o do CI é o workflow reutilizável da org. Localmente, `yamllint --strict` com a configuração da org e `argo lint --offline workflows/vuln-scan.yaml workflows/vuln-fix.yaml workflows/alert-triage.yaml`.
 
 ### Refazer a medição completa (sem cluster)
 
@@ -73,6 +75,29 @@ Depois do merge dos PRs do parent e da lib e da tag `v*` (humanos; o tag publica
 
 O GitHub Packages para Maven exige autenticação mesmo para pacote público (observado: HTTP 401 sem token; não confirmado na documentação). Por isso os passos `scan` e `fix` montam `workflows/maven-settings.yaml` (ConfigMap `maven-settings`, em `/etc/maven/settings.xml`, passado ao Maven por `MAVEN_ARGS=-s ...`) e leem o token do Secret `github-packages-read`, chave `token` (variável `GITHUB_PACKAGES_TOKEN`, que o Maven interpola). O usuário é fixo, `open-eda-labs`; os repositórios são os dois do pom do serviço (`github` para o parent, `github-demo-lib` para a lib). O Secret não está no repositório: crie-o à mão com um token de leitura de pacotes. A `NetworkPolicy` do `lab-infra` (`k8s/networkpolicy.yaml`) já deixa sair HTTPS para qualquer host, então `maven.pkg.github.com` e `github.com` passam sem mudança.
 
+## Triagem (alert-triage)
+
+`workflows/alert-triage.yaml` recebe do `intake-adapter` os parâmetros `event-id`, `event-ref` (`s3://<bucket>/events/<sha256 do id>.json`, o CloudEvent normalizado), `dataref` e `traceparent`. O `dataref` (corpo bruto do emissor) é aceito e nunca lido (D-22, D-42). Quatro passos em sequência, uma imagem (`Dockerfile.triage`), trocando arquivos pelo volume `/work`:
+
+| Passo | Faz | Grava |
+| --- | --- | --- |
+| `load` | Baixa o evento do MinIO (`S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` por Secret), confere o `id` com `event-id`, troca o `traceparent` pelo do parâmetro (uma entrega duplicada sobrescreve o evento guardado com outro traceparent) e valida contra `tests/contract/alert-event.yaml`. Inválido: o passo falha e nada mais roda | `event.json` |
+| `collect` | `QueryRegistry` do `triage-eval` (o `queries.yaml` empacotado) dá as consultas da `rule_id`; o `FixtureCollector` devolve a evidência de `steps/triage/fixtures/<rule_id>.yaml` (dados sintéticos, `{coletor: {query_id: texto}}`). Regra sem consultas, ou sem fixture, vira o marcador `collector_error`. `Collector` tem um método (`collect`); os coletores reais entram com o cluster sem mudar os passos | `evidence.json` |
+| `triage` | `triage_eval.triage(...)`, o código medido no replay. Falha do modelo, saída inválida ou marcador do `collect` dão recommendation `failed` (`model_error`, `timeout`, `output_invalid`, `collector_error`), saída normal. Config por env: `BASE_URL`, `MODEL` (nome lógico), `RESPONSE_FORMAT` (`json_object` por padrão, `json_schema` para Ollama), `NO_THINK=1`, `TRIAGE_EVAL_API_KEY` (Secret) | `recommendation.json`, `context.json` (hash do contexto enviado) |
+| `publish` | Valida a recommendation contra `tests/contract/recommendation.yaml`, posta o texto no Slack (`SLACK_WEBHOOK_URL`, sem link; D-41) e imprime a auditoria. `DRY_RUN=1` só imprime a requisição | stdout |
+
+A última linha do stdout do `publish` é a auditoria (D-12), um JSON por execução: `trace_id`, `event_id`, `context_sha256` (hash das mensagens enviadas ao modelo; `null` se o modelo não foi chamado), `recommendation_sha256`, `versions` (schema, prompt, modelo, `triage_eval`) e `publish` (`ok`, `dry_run` ou `publish_failed`). Falha no POST derruba o passo (o Argo mostra). Reexecutar o Workflow repete os passos e a linha, com o mesmo `trace_id` (o do parâmetro `traceparent`).
+
+O `triage-eval` entra por commit completo em `requirements-triage.txt`; subir o commit é decisão posterior a um G-P1. Como o `triage-eval` exige Python 3.13 e pina `jsonschema` e `PyYAML` em versões diferentes das de `requirements.txt`, a triagem tem requisitos e job de CI próprios:
+
+```sh
+python3.13 -m venv ~/.venvs/alert-triage
+~/.venvs/alert-triage/bin/pip install -r requirements-triage-dev.txt
+~/.venvs/alert-triage/bin/python -m pytest -q -p no:cacheprovider tests/test_triage_*.py
+```
+
+Os testes (sem rede) cobrem o caminho feliz em `DRY_RUN` (evento em leitor S3 local, fixtures, modelo falso por `httpx.MockTransport`) e os cinco casos do plano: evento inválido (`load` falha antes do modelo e do Slack), regra sem consultas (`failed`/`collector_error` publicada), modelo fora do ar ou saída inválida (`failed` publicada, nunca texto do modelo), falha no POST do Slack (`publish_failed` e passo com erro) e reexecução (mesma auditoria, mesmo `trace_id`).
+
 ## Como funciona
 
 ```
@@ -94,6 +119,7 @@ N2: no `fix`, `N2_HOOK=/opt/n2/n2-adapter`, o adaptador do agent-step-images, qu
 
 ## Não testado
 
+- Triagem: nenhum Workflow `alert-triage` rodou em cluster (sem `argo lint`: o CLI não estava instalado; só `yamllint --strict`), `Dockerfile.triage` não foi construído (sem Docker; o digest de `python:3.13-slim` foi lido do registry) e a imagem `ghcr.io/open-eda-labs/alert-triage-steps:0.1.0` não existe. O cliente `minio` só foi testado contra um fake (nenhum objeto lido de um MinIO real), o Slack só no `DRY_RUN` e com `urlopen` falso, e o modelo só por servidor falso. Suposições no template: Service `minio.storage.svc:9000` sem TLS, Secrets `alert-triage-minio` (`access-key`, `secret-key`) e `alert-triage-model` (`key`), Ollama em `ollama.ai-gateway.svc:11434` e a conta `vuln-fixer-executor` do `rbac.yaml`. O `pip install git+...` do `triage-eval` exige o repositório público (ou token no CI).
 - Cluster: nenhum Workflow rodou; só o `argo lint --offline` e o yamllint passaram. Não se sabe se o `templateRef` de dentro do `CronWorkflow` resolve os templates com o `volumeClaimTemplates` e o `executor` do próprio cron, se o volume fica gravável para o UID 10001 (`fsGroup`), se o Argo lê o parâmetro de saída `/work/traceparent`, nem se o RBAC de `workflows/rbac.yaml` basta (os erros do Argo v4.1.6 que o motivaram vêm da revisão, não foram reproduzidos aqui).
 - Imagem: o `Dockerfile` não foi construído aqui (sem Docker daemon) nem publicado; a tag `0.2.0` não existe e o job `image` do CI nunca rodou. A base `ghcr.io/open-eda-labs/agent-step-images:0.1.0` também não existe: até ela ser publicada, o `docker build` do CI falha. Os digests das duas bases foram lidos do registry do Docker Hub (índice multi-arquitetura), mas a build com eles não foi feita.
 - GitHub Packages: parent e lib são resolvidos dos clones (`mvn install` local), não do registro; a leitura autenticada do GitHub Packages, que o CI dos repositórios usa, nunca foi exercitada aqui. O `settings.xml` só foi lido pelo Maven (`help:effective-settings`); nenhum download com token aconteceu, e o 401 sem token é observação, não confirmação. O Secret `github-packages-read` não existe.

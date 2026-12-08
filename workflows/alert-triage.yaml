@@ -1,0 +1,125 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: alert-triage
+spec:
+  entrypoint: main
+  # Parâmetros que o intake-adapter submete pela API gRPC do Argo Server (sem WorkflowEventBinding, ADR-0013).
+  arguments:
+    parameters:
+      - name: event-id
+      # s3://<bucket>/events/<sha256 do id>.json: o evento normalizado
+      - name: event-ref
+      # Corpo bruto do emissor: aceito e nunca usado (nenhum passo o lê; D-22, D-42)
+      - name: dataref
+      - name: traceparent
+  automountServiceAccountToken: false
+  executor:
+    serviceAccountName: vuln-fixer-executor
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: tmp
+      emptyDir: {}
+  # Os passos trocam arquivos por este volume (/work): o laboratório não tem artifact repository.
+  volumeClaimTemplates:
+    - metadata:
+        name: work
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 100Mi
+  templates:
+    # Sequencial: um passo que falha (evento inválido, POST do Slack) interrompe os seguintes.
+    - name: main
+      steps:
+        - - name: load
+            template: load
+        - - name: collect
+            template: collect
+        - - name: triage
+            template: triage
+        - - name: publish
+            template: publish
+    # Lê o evento do MinIO (leitura do prefixo events/ do bucket) e valida contra o contrato; não chama o modelo.
+    - name: load
+      container:
+        image: ghcr.io/open-eda-labs/alert-triage-steps:0.1.0
+        command: [python, -m, steps.triage.load]
+        env:
+          - name: EVENT_ID
+            value: "{{workflow.parameters.event-id}}"
+          - name: EVENT_REF
+            value: "{{workflow.parameters.event-ref}}"
+          - name: TRACEPARENT
+            value: "{{workflow.parameters.traceparent}}"
+          # Suposição: Service `minio` no namespace `storage`, sem TLS (ainda não existe no lab-infra).
+          - name: S3_ENDPOINT
+            value: minio.storage.svc:9000
+          - name: S3_SECURE
+            value: "0"
+          - name: S3_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: alert-triage-minio
+                key: access-key
+          - name: S3_SECRET_KEY
+            valueFrom:
+              secretKeyRef:
+                name: alert-triage-minio
+                key: secret-key
+        securityContext: &restricted
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts: &mounts
+          - name: tmp
+            mountPath: /tmp
+          - name: work
+            mountPath: /work
+    # Sem rede e sem segredo: coletor de fixtures (ADR-0013).
+    - name: collect
+      container:
+        image: ghcr.io/open-eda-labs/alert-triage-steps:0.1.0
+        command: [python, -m, steps.triage.collect]
+        securityContext: *restricted
+        volumeMounts: *mounts
+    # Único passo que fala com o modelo.
+    - name: triage
+      container:
+        image: ghcr.io/open-eda-labs/alert-triage-steps:0.1.0
+        command: [python, -m, steps.triage.triage]
+        env:
+          # Suposição: Ollama no host do k3s (json_schema); para o NIM use json_object (ADR-0013).
+          - name: BASE_URL
+            value: http://ollama.ai-gateway.svc:11434/v1
+          - name: MODEL
+            value: triage
+          - name: RESPONSE_FORMAT
+            value: json_schema
+          - name: TRIAGE_EVAL_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: alert-triage-model
+                key: key
+        securityContext: *restricted
+        volumeMounts: *mounts
+    - name: publish
+      container:
+        image: ghcr.io/open-eda-labs/alert-triage-steps:0.1.0
+        command: [python, -m, steps.triage.publish]
+        env:
+          - name: SLACK_WEBHOOK_URL
+            valueFrom:
+              secretKeyRef:
+                name: slack-webhook
+                key: url
+        securityContext: *restricted
+        volumeMounts: *mounts

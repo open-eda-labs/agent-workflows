@@ -1,0 +1,2 @@
+-r requirements-triage.txt
+pytest==8.3.4

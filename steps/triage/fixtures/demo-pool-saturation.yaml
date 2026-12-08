@@ -1,0 +1,10 @@
+# Evidência sintética do laboratório (D0): nenhum dado real. Formato: {coletor: {query_id: texto}}.
+prometheus:
+  hikari-active-connections: "10 de 10 conexões ativas há 20 min"
+  hikari-pending-threads: "14 threads aguardando conexão"
+  http-request-rate: "40 req/s, sem variação na janela"
+loki:
+  connection-timeout-logs: "29 timeouts ao obter conexão do pool em 10 min"
+db:
+  slow-query-stats: "sem consultas lentas na janela"
+  open-connections-by-client: "demo-service segura 10 conexões; 6 inativas há mais de 10 min"
