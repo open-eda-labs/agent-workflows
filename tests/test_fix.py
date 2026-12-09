@@ -408,3 +408,19 @@ def test_lib_round_has_lib_patch_and_no_recommendations(world, tmp_path, monkeyp
     out, result = run_main(world, tmp_path, monkeypatch, plan=plan, red=set())
     assert capsys.readouterr().out.strip() == "ready" and result["packages"] == [] and not list((out / "fixes").glob("*.json")) and not list((out / "recommendations").glob("*.json"))
     assert (out / fix.LIB / "patch.diff").read_text().startswith("diff --git")
+
+
+def test_trial_pins_the_exact_parent_it_just_installed(world, monkeypatch):
+    # sem colchetes, update-parent escolhe o maior parent que achar (~/.m2 ou GitHub Packages) e a prova fica verde por engano
+    base = {r: world / "repos" / r for r in fix.REPOS}
+    pv = fix.patch_version(fix.own_version(base[fix.PARENT], fix.PARENT))
+    calls = []
+    monkeypatch.setattr(fix, "edit_parent", lambda p, us: None)
+    monkeypatch.setattr(fix, "plugin", lambda cwd, goal, *a: calls.append((cwd.name, goal, *a)))
+    monkeypatch.setattr(fix, "mvn", lambda cwd, *a: (1, "[ERROR] boom", False) if cwd.name == fix.SERVICE else (0, "", False))
+    r = fix._trial(base, [], False)
+    assert not r["ok"] and r["repo"] == fix.SERVICE
+    assert [c for c in calls if c[1] == "update-parent"] == [
+        (fix.LIB, "update-parent", f"-DparentVersion=[{pv}]"),
+        (fix.SERVICE, "update-parent", f"-DparentVersion=[{pv}]"),
+    ]
