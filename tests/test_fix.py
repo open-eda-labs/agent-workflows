@@ -3,6 +3,7 @@ import pathlib
 import re
 import subprocess
 import tempfile
+import threading
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -157,11 +158,8 @@ def world(tmp_path):
 def fake_trial(tmp_path, red, together=(), residual=(), needs=None):
     """Executor falso: build vermelho para as chaves em `red`, para `together` só quando juntas, para `needs` {k: outra} sem a outra;
     advisory sobrando nos pacotes de `residual`."""
-    n = []
-
     def mk(us):
-        d = tmp_path / f"t{len(n)}"
-        n.append(d)
+        d = pathlib.Path(tempfile.mkdtemp(dir=tmp_path))  # as provas sozinhas rodam em paralelo: nome único sem contador
         for r in fix.REPOS:
             git_repo(d / r, bool(us))
         return d
@@ -436,7 +434,30 @@ def test_mvn_runs_in_cwd_capturing_text_and_does_not_retry_a_green_log(monkeypat
     seen = []
     monkeypatch.setattr(fix.subprocess, "run", lambda args, **kw: seen.append((args, kw)) or SimpleNamespace(returncode=0, stdout="Could not find artifact ", stderr="a:b"))
     assert fix.mvn(tmp_path, "-q", "verify") == (0, "Could not find artifact a:b", False)  # rc 0: texto de erro de rede no log não é infra nem repete
-    assert seen == [(["mvn", "-B", "-ntp", "-q", "verify"], {"cwd": tmp_path, "capture_output": True, "text": True, "timeout": 1800})]
+    local = ["-Daether.enhancedLocalRepository.split=true", "-Daether.syncContext.named.factory=file-lock", "-Daether.syncContext.named.nameMapper=file-gav",
+             f"-Daether.enhancedLocalRepository.localPrefix=installed/{tmp_path.parent.name}"]  # cwd é <prova>/<repositório>
+    assert seen == [(["mvn", "-B", "-ntp", *local, "-q", "verify"], {"cwd": tmp_path, "capture_output": True, "text": True, "timeout": 1800})]
+
+
+def test_alone_proofs_run_side_by_side_and_keep_their_keys(monkeypatch):
+    gate = threading.Barrier(fix.PROVAS, timeout=5)  # só abre com PROVAS provas ao mesmo tempo; em série estoura o tempo
+    monkeypatch.setattr(fix, "trial", lambda base, us, keep=False: gate.wait() is None or {"ok": us[0]["key"] != "k1", "key": us[0]["key"], "keep": keep})
+    us = [{"key": f"k{i}"} for i in range(fix.PROVAS)]
+    alone = fix.solo({}, us)
+    assert list(alone) == [u["key"] for u in us]
+    assert all(r["key"] == k and r["keep"] is False and r["ok"] == (k != "k1") for k, r in alone.items())
+
+
+def test_n2_hook_builds_with_the_failed_proof_local_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("N2_HOOK", hook(tmp_path, 'printf %s "$MAVEN_ARGS" > "$2/patch.diff"'))
+    monkeypatch.setenv("MAVEN_ARGS", "-s /etc/maven/settings.xml")
+    monkeypatch.setattr(fix, "trial", lambda base, us, keep=False: {"ok": True, "dir": None})
+    bad = tmp_path / "prova1"
+    git_repo(bad / "demo-lib", True)
+    u = {"key": "k"}
+    fix.n2({}, [], u, {"ok": False, "repo": "demo-lib", "kind": "tests", "log": "falhou", "dir": bad})
+    assert u["patch"]["demo-lib"] == " ".join(["-s /etc/maven/settings.xml", *fix.local_repo(bad)])  # o parent que a prova instalou fica visível
+    assert fix.local_repo(bad)[-1] == "-Daether.enhancedLocalRepository.localPrefix=installed/prova1"
 
 
 def test_mvn_waits_longer_after_each_infra_failure(monkeypatch, tmp_path):

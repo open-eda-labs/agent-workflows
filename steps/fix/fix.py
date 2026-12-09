@@ -8,7 +8,7 @@ serviço não tem patch. O Maven resolve parent e lib (settings.xml do GitHub Pa
 Entrada: /work/events/*.json, /work/shas.json e /work/repos/{demo-parent,demo-lib,demo-service} (clones do scan, levados ao SHA de shas.json).
 O alvo de cada pacote é a última release no Maven Central (versions-maven-plugin; pré-release fora). O fix nasce no parent
 (versões) e na lib; o serviço só sobe parent e lib. "Corrigido" = build verde + testes verdes + re-scan sem os advisories.
-Cada unidade de subida é provada sozinha (parent → lib → service); as que passam são combinadas, e uma combinação vermelha é
+Cada unidade de subida é provada sozinha (parent → lib → service; PROVAS em paralelo, cada uma com seu installed/ no repositório local); as que passam são combinadas, e uma combinação vermelha é
 bisseccionada. Antes de desistir de uma unidade chama o gancho N2 (N2_HOOK; vazio por padrão): `$N2_HOOK <in> <out>`, com
 <in>/repo (o repositório que quebrou) e <in>/error.log, e devolve <out>/patch.diff. Sem gancho, ou com gancho que falha, sai com
 código diferente de zero ou estoura o tempo, a unidade volta à versão anterior e a rodada segue.
@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from steps.common import EVIDENCE, check_trace, die, recommendation, ref
@@ -45,14 +46,22 @@ RETRIES, WAIT = 3, 30  # a única camada de retentativa: Maven Central devolve 4
 BUILD_NET = re.compile(r"Could not (transfer|find) artifact|Connection (reset|refused)|status code: (429|5[0-9][0-9])")
 PLUGIN_NET = re.compile(r"Could not transfer metadata [^\n]*\bcentral\b")  # o 401 do GitHub Packages anônimo é ruído
 TESTS = re.compile(r"There are test failures|Tests run:[^\n]*(Failures|Errors): [1-9]")
+PROVAS = 4  # provas sozinhas ao mesmo tempo: cada uma é um JVM do Maven
+# Repositório local dividido (Maven 3.9): o que vem de fora fica em cached/, compartilhado com lock de arquivo entre JVMs; o que cada prova instala, em installed/<prova>.
+LOCAL = ("-Daether.enhancedLocalRepository.split=true", "-Daether.syncContext.named.factory=file-lock", "-Daether.syncContext.named.nameMapper=file-gav")
 REASON = {"build": "build_failed", "resolve": "build_failed", "tests": "tests_failed", "timeout": "timeout"}
+
+
+def local_repo(d):
+    """Args do Maven da prova em `d`: o parent e a lib que ela instala só ela enxerga, mesmo com provas em paralelo (workflows/maven-cache.yaml)."""
+    return [*LOCAL, f"-Daether.enhancedLocalRepository.localPrefix=installed/{d.name}"]
 
 
 def mvn(cwd, *args):
     """(returncode, log, infra). `infra`: ainda sem resolver o Maven Central depois das tentativas."""
     for i in range(RETRIES):
         try:
-            r = subprocess.run(["mvn", "-B", "-ntp", *args], cwd=cwd, capture_output=True, text=True, timeout=1800)
+            r = subprocess.run(["mvn", "-B", "-ntp", *local_repo(pathlib.Path(cwd).parent), *args], cwd=cwd, capture_output=True, text=True, timeout=1800)
         except subprocess.TimeoutExpired:
             return 124, "timeout", False
         log = r.stdout + r.stderr
@@ -241,7 +250,8 @@ def n2(base, ctx, u, r):
         (t / "in" / "error.log").write_text(r["log"])
         (t / "out").mkdir()
         try:
-            subprocess.run([*shlex.split(hook), str(t / "in"), str(t / "out")], check=True, timeout=HOOK_TIMEOUT)
+            env = {**os.environ, "MAVEN_ARGS": " ".join([os.environ.get("MAVEN_ARGS", ""), *local_repo(r["dir"])]).strip()}
+            subprocess.run([*shlex.split(hook), str(t / "in"), str(t / "out")], check=True, timeout=HOOK_TIMEOUT, env=env)
             patch = (t / "out" / "patch.diff").exists()
         except (subprocess.SubprocessError, OSError):  # falha, saída diferente de zero ou timeout: N2 não resolveu esta unidade
             patch = False
@@ -295,6 +305,12 @@ def plan_units(events, base, edits):
         packages = {} if LIB in edits else {e["data"]["package"]: e["data"]["installed_version"] for e in events}
         return [{"key": "release", "carriers": set(), "release": edits, "packages": packages}]
     return units(events, (base[PARENT] / "pom.xml").read_text())
+
+
+def solo(base, all_units):
+    """Passo 1: cada unidade sozinha, PROVAS de cada vez. {chave: prova}, "verde" ou a prova vermelha."""
+    with ThreadPoolExecutor(PROVAS) as pool:
+        return dict(zip((u["key"] for u in all_units), pool.map(lambda u: trial(base, [u]), all_units)))
 
 
 def combine(base, chosen, first):
@@ -379,7 +395,7 @@ def main(in_dir="/work", out="/work/fix"):
     if not first["ok"]:
         die(f"a base não fecha verde em {first['repo']} ({first['kind']}):\n" + first["log"])
     all_units = plan_units(events, base, edits)
-    alone = {u["key"]: trial(base, [u]) for u in all_units}  # 1. cada unidade sozinha: "verde" ou a prova vermelha
+    alone = solo(base, all_units)
     chosen, final = combine(base, [u for u in all_units if alone[u["key"]]["ok"]], first)
     chosen, final, proof = adopt_rest(base, all_units, chosen, final)
 
