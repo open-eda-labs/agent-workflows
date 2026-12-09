@@ -26,6 +26,8 @@ def minio_reader():
         access_key=os.environ["S3_ACCESS_KEY"],
         secret_key=os.environ["S3_SECRET_KEY"],
         secure=os.environ.get("S3_SECURE", "1") == "1",
+        # Região fixa (a padrão do MinIO): sem ela o cliente pede GetBucketLocation, que o usuário só-leitura não tem.
+        region="us-east-1",
     )
 
     def read(bucket, key):

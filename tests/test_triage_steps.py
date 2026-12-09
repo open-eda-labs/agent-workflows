@@ -137,8 +137,8 @@ def test_minio_reader(monkeypatch):
             calls["release"] = True
 
     class Minio:
-        def __init__(self, endpoint, access_key, secret_key, secure):
-            calls["init"] = (endpoint, access_key, secret_key, secure)
+        def __init__(self, endpoint, access_key, secret_key, secure, region):
+            calls["init"] = (endpoint, access_key, secret_key, secure, region)
 
         def get_object(self, bucket, key):
             calls["get"] = (bucket, key)
@@ -150,7 +150,7 @@ def test_minio_reader(monkeypatch):
     monkeypatch.setenv("S3_SECRET_KEY", "sk")
     monkeypatch.setenv("S3_SECURE", "0")
     assert load.minio_reader()("b", "k") == b"corpo"
-    assert calls == {"init": ("minio:9000", "ak", "sk", False), "get": ("b", "k"), "amt": load.MAX_EVENT_BYTES + 1, "close": True, "release": True}
+    assert calls == {"init": ("minio:9000", "ak", "sk", False, "us-east-1"), "get": ("b", "k"), "amt": load.MAX_EVENT_BYTES + 1, "close": True, "release": True}
     monkeypatch.delenv("S3_SECURE")
     load.minio_reader()
     assert calls["init"][3] is True
