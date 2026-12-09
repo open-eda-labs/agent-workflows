@@ -91,7 +91,7 @@ def osv_for(repo):
     return osv
 
 
-def fake_run(calls, osv_rc=1, osv_stderr="", mvn_rc=0, clone_rc=0):
+def fake_run(calls, osv_rc=1, osv_stderr="", mvn_rc=0, clone_rc=0, rev_rc=0):
     """subprocess.run falso: git clone cria o .git, rev-parse devolve um SHA por repositório, mvn e osv-scanner respondem. Só entrega
     stdout/stderr a quem pediu capture_output e text, e levanta CalledProcessError com check=True, como o de verdade."""
     def run(args, **kw):
@@ -102,6 +102,7 @@ def fake_run(calls, osv_rc=1, osv_stderr="", mvn_rc=0, clone_rc=0):
             if not rc:
                 (pathlib.Path(args[-1]) / ".git").mkdir(parents=True)
         elif args[0] == "git":
+            rc = rev_rc
             out = f"sha-{kw['cwd'].name}\n"
         elif args[0] == "mvn":
             rc, out, err = mvn_rc, "x" * 3000, "Y" * 3000
@@ -164,6 +165,9 @@ def test_main_does_not_clone_what_is_already_in_the_volume(tmp_path, run_scan):
 def test_main_stops_when_clone_or_build_fails(tmp_path, run_scan):
     with pytest.raises(subprocess.CalledProcessError):
         run_scan(clone_rc=128)
+    (tmp_path / "work" / "repos").mkdir(parents=True, exist_ok=True)
+    with pytest.raises(subprocess.CalledProcessError):  # rev-parse falha: sem SHA não há rodada
+        run_scan(rev_rc=128)
     with pytest.raises(SystemExit) as e:
         run_scan(mvn_rc=1)
     msg = str(e.value)

@@ -29,10 +29,7 @@ INCOMPLETE = re.compile(r"failed resolution|Error during extraction|API query fa
 
 def scan(repo, lockfile="target/bom.json"):
     """Roda o OSV-Scanner (fonte `native`: só Maven Central e base OSV, sem deps.dev). Retorna o JSON; falha se incompleto."""
-    r = subprocess.run(
-        ["osv-scanner", "scan", "source", "--data-source", "native", "-L", lockfile, "--format", "json"],
-        cwd=repo, capture_output=True, text=True,
-    )
+    r = subprocess.run(["osv-scanner", "scan", "source", "--data-source", "native", "-L", lockfile, "--format", "json"], cwd=repo, capture_output=True, text=True)
     if r.returncode not in (0, 1) or INCOMPLETE.search(r.stderr):  # 1 = achou vulnerabilidade; o log vai para stderr
         die("osv-scanner falhou ou resolveu a árvore de forma incompleta:\n" + r.stderr[-2000:])
     return json.loads(r.stdout)
