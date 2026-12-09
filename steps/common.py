@@ -58,17 +58,10 @@ def recommendation(event, status, fix, failure_reason=None, pr_number=None, patc
     if pr_number:
         fix.update(pr_number=pr_number, patch_sha256=patch_sha256)
     kind, text = ACTION[status]
-    doc = {
-        "kind": "vuln_fix",
-        "status": status,
-        "trace_id": event["traceparent"].split("-")[1],
-        "event": {"source": event["source"], "id": event["id"]},
-        "versions": {"schema": SCHEMA_VERSION, **n2_versions(fix["level"])},
-        "hypotheses": [],
-        "not_enough_evidence": False,
-        "suggested_action": {"type": kind, "text": text},
-        "fix": fix,
-    }
+    trace_id = event["traceparent"].split("-")[1]
+    versions = {"schema": SCHEMA_VERSION, **n2_versions(fix["level"])}
+    doc = {"kind": "vuln_fix", "status": status, "trace_id": trace_id, "event": {"source": event["source"], "id": event["id"]}, "versions": versions}
+    doc |= {"hypotheses": [], "not_enough_evidence": False, "suggested_action": {"type": kind, "text": text}, "fix": fix}
     if failure_reason:
         doc["failure_reason"] = failure_reason
     return validate(doc, "recommendation")

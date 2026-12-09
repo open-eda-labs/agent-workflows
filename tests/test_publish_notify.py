@@ -283,8 +283,9 @@ def test_open_pr_failure_to_apply_the_patch_stops_before_any_push(world, tmp_pat
     monkeypatch.setenv("DRY_RUN", "1")
     capture(monkeypatch)
     (world / "demo-parent" / "patch.diff").write_text("diff --git a/pom.xml b/pom.xml\n--- a/pom.xml\n+++ b/pom.xml\n@@ -1 +1 @@\n-<v>9.9.9</v>\n+<v>0</v>\n")
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(subprocess.CalledProcessError) as e:
         publish.main(world, tmp_path / "out", tmp_path / "repos")
+    assert e.value.cmd == ["git", "apply", "-"]  # o git apply é quem falha, não um commit vazio depois dele
 
 
 def test_dry_run_leaves_no_workdir_behind_and_rerun_over_existing_out_works(world, tmp_path, monkeypatch):
@@ -301,12 +302,13 @@ def test_dry_run_leaves_no_workdir_behind_and_rerun_over_existing_out_works(worl
         real_rm(path, ignore_errors=ignore_errors, **kw)
     monkeypatch.setattr(shutil, "rmtree", rmtree)
     (world / "fixes" / f"{event_name(EVENT)}.json").write_text(json.dumps({**FIX, "evidence": [{**FIX["evidence"][0], "value": "ausente (verificação feita)"}]}, ensure_ascii=False))
+    (world / "result.json").write_text(json.dumps({**RESULT, "packages": [{**RESULT["packages"][0], "detail": "falha na ação"}]}, ensure_ascii=False))
     out = tmp_path / "out" / "nested"
     publish.main(world, out, tmp_path / "repos")
     publish.main(world, out, tmp_path / "repos")  # out, recommendations e o conteúdo copiado já existem
     assert made and not any(pathlib.Path(d).exists() for d in made)
     raw = (out / "result.json").read_text()
-    assert raw.startswith('{\n "round"') and "verificação feita" in (out / "recommendations" / f"{event_name(EVENT)}.json").read_text()
+    assert raw.startswith('{\n "round"') and "falha na ação" in raw and "verificação feita" in (out / "recommendations" / f"{event_name(EVENT)}.json").read_text()
 
 
 def test_pr_title_by_round_kind():
