@@ -30,6 +30,9 @@ spec:
       - name: maven-settings
         configMap:
           name: maven-settings
+      - name: maven-cache
+        persistentVolumeClaim:
+          claimName: maven-cache
     # Sem artifact repository: scan, fix, publish e notify trocam arquivos por este volume (/work).
     volumeClaimTemplates:
       - metadata:
@@ -62,15 +65,20 @@ spec:
           backoff:
             duration: 1m
             factor: "2"
+        # Um passo por vez no maven-cache: outro apagaria o installed/ no meio desta prova.
+        synchronization:
+          mutexes:
+            - name: maven-cache
         container:
           image: ghcr.io/open-eda-labs/agent-workflows-steps:0.2.0
-          command: [python, -m, steps.scan.scan]
+          # O installed/ de outra rodada não vale aqui (workflows/maven-cache.yaml).
+          command: [sh, -c, "rm -rf /cache/m2/installed && exec python -m steps.scan.scan"]
           env:
             - name: REPOSITORY
               value: "{{workflow.parameters.repository}}"
             # Depois da release o serviço ainda referencia o parent e a lib antigos: o Maven os lê do GitHub Packages (workflows/maven-settings.yaml).
             - name: MAVEN_ARGS
-              value: -s /etc/maven/settings.xml
+              value: -s /etc/maven/settings.xml -Dmaven.repo.local=/cache/m2 -Daether.enhancedLocalRepository.split=true
             - name: GITHUB_PACKAGES_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -89,6 +97,8 @@ spec:
             - name: maven-settings
               mountPath: /etc/maven
               readOnly: true
+            - name: maven-cache
+              mountPath: /cache
         outputs:
           parameters:
             - name: traceparent
