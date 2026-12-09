@@ -14,6 +14,8 @@ from steps.common import die, validate
 from steps.triage.io import work_dir, write_json
 
 REF = re.compile(r"^s3://([a-z0-9][a-z0-9.-]*)/(.+)$")
+# Mesmo teto do corpo bruto no intake-adapter (INTAKE_MAX_BODY): um evento normalizado nunca passa disso.
+MAX_EVENT_BYTES = 262144
 
 
 def minio_reader():
@@ -29,7 +31,7 @@ def minio_reader():
     def read(bucket, key):
         resp = client.get_object(bucket, key)
         try:
-            return resp.read()
+            return resp.read(MAX_EVENT_BYTES + 1)
         finally:
             resp.close()
             resp.release_conn()
@@ -42,8 +44,11 @@ def fetch_event(ref, event_id, traceparent, read):
     m = REF.match(ref)
     if not m:
         raise ValueError(f"event-ref inválido: {ref!r}")
+    raw = read(*m.groups())
+    if len(raw) > MAX_EVENT_BYTES:
+        raise ValueError(f"evento maior que {MAX_EVENT_BYTES} bytes")
     try:
-        event = json.loads(read(*m.groups()))
+        event = json.loads(raw)
     except ValueError as e:
         raise ValueError(f"evento não é JSON: {e}") from None
     if not isinstance(event, dict) or event.get("id") != event_id:

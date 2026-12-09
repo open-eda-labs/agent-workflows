@@ -57,6 +57,14 @@ def test_fetch_event_nao_e_objeto_json(raw):
         load.fetch_event(ts.EVENT_REF, ts.EVENT_ID, ts.TP_PARAM, lambda b, k: raw)
 
 
+def test_fetch_event_no_limite_de_tamanho():
+    raw = json.dumps(ts.make_event()).encode()
+    raw += b" " * (load.MAX_EVENT_BYTES - len(raw))
+    assert load.fetch_event(ts.EVENT_REF, ts.EVENT_ID, ts.TP_PARAM, lambda b, k: raw)["id"] == ts.EVENT_ID
+    with pytest.raises(ValueError, match="maior que"):
+        load.fetch_event(ts.EVENT_REF, ts.EVENT_ID, ts.TP_PARAM, lambda b, k: raw + b" ")
+
+
 def test_fetch_event_id_diferente():
     with pytest.raises(ValueError, match="event-id"):
         load.fetch_event(ts.EVENT_REF, "outro-id", ts.TP_PARAM, ts.reader_for(ts.make_event()))
@@ -118,7 +126,8 @@ def test_minio_reader(monkeypatch):
     calls = {}
 
     class Resp:
-        def read(self):
+        def read(self, amt):
+            calls["amt"] = amt
             return b"corpo"
 
         def close(self):
@@ -141,7 +150,7 @@ def test_minio_reader(monkeypatch):
     monkeypatch.setenv("S3_SECRET_KEY", "sk")
     monkeypatch.setenv("S3_SECURE", "0")
     assert load.minio_reader()("b", "k") == b"corpo"
-    assert calls == {"init": ("minio:9000", "ak", "sk", False), "get": ("b", "k"), "close": True, "release": True}
+    assert calls == {"init": ("minio:9000", "ak", "sk", False), "get": ("b", "k"), "amt": load.MAX_EVENT_BYTES + 1, "close": True, "release": True}
     monkeypatch.delenv("S3_SECURE")
     load.minio_reader()
     assert calls["init"][3] is True

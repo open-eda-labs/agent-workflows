@@ -24,6 +24,9 @@ spec:
     - name: maven-settings
       configMap:
         name: maven-settings
+  # Mantém o /work de uma rodada que falhou, para `argo retry` não refazer o fix (cerca de 37 min).
+  volumeClaimGC:
+    strategy: OnWorkflowSuccess
   # O laboratório não tem artifact repository: os passos trocam arquivos por este volume (/work), que o scan enche (repos, shas.json, events).
   volumeClaimTemplates:
     - metadata:
