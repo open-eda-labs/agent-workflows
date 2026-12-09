@@ -3,7 +3,7 @@ kind: CronWorkflow
 metadata:
   name: vuln-scan
 spec:
-  schedule: "17 3 * * *"
+  schedules: ["17 3 * * *"]  # Argo v4: só a lista (o campo singular saiu)
   timezone: UTC
   concurrencyPolicy: Forbid
   workflowSpec:
