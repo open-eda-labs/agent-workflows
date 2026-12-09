@@ -85,18 +85,25 @@ def event_name(event):
     return hashlib.sha256(event["id"].encode()).hexdigest()[:12]
 
 
+BUILDS = (("demo-parent", "install"), ("demo-lib", "install"), ("demo-service", "package"))
+
+
+def prepare(work, org, name, goal):
+    """Clona (raso) o repositório se ainda não está no volume, instala/empacota sem testes no ~/.m2 e devolve o SHA do HEAD."""
+    d = work / "repos" / name
+    if not (d / ".git").exists():
+        subprocess.run(["git", "clone", "-q", "--depth", "1", f"https://github.com/{org}/{name}.git", str(d)], check=True)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=d, capture_output=True, text=True, check=True).stdout.strip()
+    r = subprocess.run(["mvn", "-B", "-ntp", "-q", goal, "-DskipTests"], cwd=d, capture_output=True, text=True)
+    if r.returncode:
+        die(f"mvn {goal} em {name} falhou:\n" + (r.stdout + r.stderr)[-2000:])
+    return sha
+
+
 def main(work="/work"):
     repository = os.environ["REPOSITORY"]
     work = pathlib.Path(work).resolve()
-    shas = {}
-    for name, goal in (("demo-parent", "install"), ("demo-lib", "install"), ("demo-service", "package")):
-        d = work / "repos" / name
-        if not (d / ".git").exists():
-            subprocess.run(["git", "clone", "-q", "--depth", "1", f"https://github.com/{repository.split('/')[0]}/{name}.git", str(d)], check=True)
-        shas[name] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=d, capture_output=True, text=True, check=True).stdout.strip()
-        r = subprocess.run(["mvn", "-B", "-ntp", "-q", goal, "-DskipTests"], cwd=d, capture_output=True, text=True)
-        if r.returncode:
-            die(f"mvn {goal} em {name} falhou:\n" + (r.stdout + r.stderr)[-2000:])
+    shas = {name: prepare(work, repository.split("/")[0], name, goal) for name, goal in BUILDS}
     repo = work / "repos" / "demo-service"
     osv = scan(repo)
     tp = traceparent()
