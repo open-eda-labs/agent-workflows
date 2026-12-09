@@ -21,11 +21,12 @@ MAX_EVENT_BYTES = 262144
 def minio_reader():
     from minio import Minio
 
+    secure = os.environ.get("S3_SECURE", "1") == "1"
     client = Minio(
         os.environ["S3_ENDPOINT"],
         access_key=os.environ["S3_ACCESS_KEY"],
         secret_key=os.environ["S3_SECRET_KEY"],
-        secure=os.environ.get("S3_SECURE", "1") == "1",
+        secure=secure,
         # Região fixa (a padrão do MinIO): sem ela o cliente pede GetBucketLocation, que o usuário só-leitura não tem.
         region="us-east-1",
     )
