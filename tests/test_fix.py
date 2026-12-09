@@ -498,6 +498,8 @@ def test_release_plan_returns_the_exact_versions_the_pr_cites(tmp_path):
     assert v == {"demo-parent": "1.0.1", "demo-lib": "1.0.1"}
     edits, v = fix.release_plan(poms(tmp_path / "b", svc=("1.0.0", "1.0.0")) if (tmp_path / "b").mkdir() is None else None, ("1.0.0", "1.0.1"))
     assert edits == {"demo-service": [("set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1")]} and v == {"demo-parent": "1.0.0", "demo-lib": "1.0.1"}
+    edits, v = fix.release_plan(poms(tmp_path / "c") if (tmp_path / "c").mkdir() is None else None, ("1.0.1", "1.0.0"))  # só o parent é novo: a lib fica na versão que o serviço já usa
+    assert v == {"demo-parent": "1.0.1", "demo-lib": "1.0.0"}
 
 
 def test_edit_parent_keeps_existing_carriers_out_of_the_new_entries(tmp_path, monkeypatch):
@@ -665,6 +667,15 @@ def test_main_writes_org_result_and_rerun_over_an_existing_out_works(world, tmp_
     out2, again = run_main(world, tmp_path, monkeypatch, out=out, scratch=scratch, red={"org.json@20220320"}, residual={"org.eclipse.jetty:jetty-server"})
     assert out2 == out and again["packages"] == result["packages"]
     assert (out / "events").is_dir() and (out / fix.PARENT / "patch.diff").exists()
+
+
+def test_main_org_is_the_one_of_the_first_event(world, tmp_path, monkeypatch):
+    second = sorted((world / "events").glob("*.json"))[1]
+    e = json.loads(second.read_text())
+    e["data"]["repository"] = "outra-org/demo-service"
+    second.write_text(json.dumps(e))
+    _, result = run_main(world, tmp_path, monkeypatch, red=set())
+    assert result["org"] == "open-eda-labs"
 
 
 def test_main_creates_missing_parents_of_out(world, tmp_path, monkeypatch):
