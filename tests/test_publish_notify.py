@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import pathlib
 import shutil
@@ -246,7 +247,7 @@ def test_notify_dry_run_one_message_with_pr_links(tmp_path, capsys, monkeypatch)
     assert "1 pacotes corrigidos, 2 voltaram" in text and "1 ainda acusados." in text
     assert "Revisar PR: https://github.com/open-eda-labs/demo-parent/pull/7" in text and "Revisar PR: https://github.com/open-eda-labs/demo-lib/pull/8" in text
     assert text.endswith("trace_id: " + "ab" * 16) and "cdcd" not in text
-    assert req["body"]["mrkdwn"] is False and req["body"]["unfurl_links"] is False
+    assert req["body"]["mrkdwn"] is False and req["body"]["unfurl_links"] is False and req["body"]["unfurl_media"] is False
 
 
 def test_notify_refuses_when_no_pr(tmp_path, monkeypatch):
@@ -255,3 +256,86 @@ def test_notify_refuses_when_no_pr(tmp_path, monkeypatch):
     (tmp_path / "prs.json").write_text("[]")
     with pytest.raises(SystemExit):
         notify.main(tmp_path)
+
+
+def test_git_captures_text_output_and_fails_loud(tmp_path):
+    publish.git("init", "-q", cwd=tmp_path)
+    assert publish.git("rev-parse", "--is-inside-work-tree", cwd=tmp_path) == "true"  # str sem a quebra de linha: capture_output e text
+    with pytest.raises(subprocess.CalledProcessError):
+        publish.git("rev-parse", "HEAD", cwd=tmp_path)  # repositório vazio
+
+
+def test_existing_returns_the_first_open_pr_number_or_none(monkeypatch):
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append((req.full_url, req.headers, timeout))
+        return io.BytesIO(json.dumps(answer).encode())
+    monkeypatch.setattr(publish.urllib.request, "urlopen", urlopen)
+    answer = [{"number": 5}, {"number": 9}]
+    assert publish.existing("acme", "demo-lib", "vuln-fix/abc", {"Authorization": "Bearer t"}) == 5
+    assert seen == [("https://api.github.com/repos/acme/demo-lib/pulls?head=acme:vuln-fix/abc&state=open", {"Authorization": "Bearer t"}, 30)]
+    answer = []
+    assert publish.existing("acme", "demo-lib", "b", {}) is None
+
+
+def test_open_pr_failure_to_apply_the_patch_stops_before_any_push(world, tmp_path, monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "1")
+    capture(monkeypatch)
+    (world / "demo-parent" / "patch.diff").write_text("diff --git a/pom.xml b/pom.xml\n--- a/pom.xml\n+++ b/pom.xml\n@@ -1 +1 @@\n-<v>9.9.9</v>\n+<v>0</v>\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        publish.main(world, tmp_path / "out", tmp_path / "repos")
+
+
+def test_dry_run_leaves_no_workdir_behind_and_rerun_over_existing_out_works(world, tmp_path, monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "1")
+    capture(monkeypatch)
+    made = []
+    real = publish.tempfile.mkdtemp
+    monkeypatch.setattr(publish.tempfile, "mkdtemp", lambda: made.append(real()) or made[-1])
+    real_rm = shutil.rmtree
+
+    def rmtree(path, ignore_errors=False, **kw):  # limpeza nunca derruba o passo: sem ignore_errors falha
+        if not ignore_errors and not kw:
+            raise OSError(f"limpeza sem ignore_errors: {path}")
+        real_rm(path, ignore_errors=ignore_errors, **kw)
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    (world / "fixes" / f"{event_name(EVENT)}.json").write_text(json.dumps({**FIX, "evidence": [{**FIX["evidence"][0], "value": "ausente (verificação feita)"}]}, ensure_ascii=False))
+    out = tmp_path / "out" / "nested"
+    publish.main(world, out, tmp_path / "repos")
+    publish.main(world, out, tmp_path / "repos")  # out, recommendations e o conteúdo copiado já existem
+    assert made and not any(pathlib.Path(d).exists() for d in made)
+    raw = (out / "result.json").read_text()
+    assert raw.startswith('{\n "round"') and "verificação feita" in (out / "recommendations" / f"{event_name(EVENT)}.json").read_text()
+
+
+def test_pr_title_by_round_kind():
+    versions = {"demo-parent": "1.2.3", "demo-lib": "4.5.6"}
+    result = {"versions": versions}
+    assert publish.pr_title("demo-service", result, 3) == "fix(deps): demo-parent 1.2.3 e demo-lib 4.5.6"
+    assert publish.pr_title("demo-parent", result, 3) == "fix(deps): 3 pacotes para a última release (demo-parent)"
+    assert publish.pr_title("demo-lib", result, 3) == "fix(deps): 3 pacotes para a última release (demo-lib)"
+    assert publish.pr_title("demo-lib", result, 0) == "fix(deps): demo-lib no demo-parent 1.2.3"
+
+
+def test_title_counts_only_fixed_packages_in_the_pr(world, tmp_path, monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "1")
+    posts = capture(monkeypatch)
+    publish.main(world, tmp_path / "out", tmp_path / "repos")
+    assert posts[0][1]["title"] == "fix(deps): 1 pacotes para a última release (demo-parent)"  # RESULT: 1 corrigido, 3 que não
+
+
+def test_check_patches_service_errors_name_the_repo_and_the_added_line():
+    with pytest.raises(ValueError) as e:
+        publish.check_patches(svc(" <artifactId>commons-text</artifactId>\n+   <version>1.15.0</version>  \n"))
+    assert str(e.value) == "demo-service: versão de terceiro declarada no serviço: <version>1.15.0</version>"
+
+
+def test_check_patches_only_judges_added_lines_of_the_service_pom():
+    publish.check_patches(svc(" <artifactId>commons-text</artifactId>\n-<version>1.0</version>\n"))  # linha removida não é declaração
+    publish.check_patches(svc("-<artifactId>demo-parent</artifactId>\n+<version>${x}</version>\n"))  # só placeholder
+    with pytest.raises(ValueError, match="versão de terceiro"):  # o artifactId removido não vale como contexto do parent
+        publish.check_patches(svc("-<artifactId>demo-parent</artifactId>\n+<version>1.0</version>\n"))
+    publish.check_patches({"demo-lib": SVC_HEAD + "+<version>1.15.0</version>\n"})  # a lib (e o parent) declaram versões à vontade
+    publish.check_patches({"demo-service": "diff --git a/src/x.xml b/src/x.xml\n@@ -1 +1 @@\n+<version>1.15.0</version>\n"})  # só o pom.xml do serviço
+    publish.check_patches({"demo-service": SVC_HEAD + "\\ No newline at end of file\n"})

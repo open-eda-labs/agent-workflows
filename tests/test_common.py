@@ -1,9 +1,11 @@
+import io
 import json
 import pathlib
 from datetime import datetime, timezone
 
 import pytest
 
+from steps import common
 from steps.common import check_trace, recommendation, validate
 from steps.scan.scan import events
 
@@ -53,3 +55,33 @@ def test_check_trace_one_trace_per_round(monkeypatch):
     check_trace([other])
     with pytest.raises(SystemExit):  # evento de outro trace que o TRACEPARENT repassado
         check_trace([EVENT])
+
+
+def test_recommendation_has_enough_evidence_flag_and_no_hypotheses():
+    rec = recommendation(EVENT, "no_change", {"ci_status": "not_run", "rescan": "not_run", "evidence": EV})
+    assert rec["not_enough_evidence"] is False and rec["hypotheses"] == [] and rec["trace_id"] == EVENT["traceparent"].split("-")[1]
+    assert rec["versions"] == {"schema": common.SCHEMA_VERSION}
+
+
+def test_post_dry_run_prints_readable_utf8_and_sends_nothing(monkeypatch, capsys):
+    monkeypatch.setenv("DRY_RUN", "1")
+    monkeypatch.setattr(common.urllib.request, "urlopen", lambda *a, **k: pytest.fail("DRY_RUN não envia"))
+    assert common.post("https://x.test/segredo", {"text": "ação"}, {"Authorization": "Bearer t"}, shown="$URL") is None
+    out = capsys.readouterr().out
+    assert json.loads(out) == {"POST": "$URL", "body": {"text": "ação"}} and "ação" in out and "Bearer" not in out
+    common.post("https://x.test/a", {})
+    assert json.loads(capsys.readouterr().out)["POST"] == "https://x.test/a"
+
+
+def test_post_sends_json_with_the_given_headers(monkeypatch):
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append((req.full_url, req.data, dict(req.header_items()), timeout))
+        return io.BytesIO('{"ok": "ação"}'.encode())
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    assert common.post("https://x.test/a", {"k": 1}, {"Authorization": "Bearer t"}) == '{"ok": "ação"}'
+    assert common.post("https://x.test/b", {"k": 1}) == '{"ok": "ação"}'
+    assert seen[0] == ("https://x.test/a", b'{"k": 1}', {"Content-type": "application/json", "Authorization": "Bearer t"}, 30)
+    assert seen[1][2] == {"Content-type": "application/json"}
