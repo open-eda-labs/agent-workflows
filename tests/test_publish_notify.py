@@ -288,19 +288,12 @@ def test_open_pr_failure_to_apply_the_patch_stops_before_any_push(world, tmp_pat
     assert e.value.cmd == ["git", "apply", "-"]  # o git apply é quem falha, não um commit vazio depois dele
 
 
-def test_dry_run_leaves_no_workdir_behind_and_rerun_over_existing_out_works(world, tmp_path, monkeypatch):
+def test_dry_run_leaves_no_workdir_behind_and_rerun_over_existing_out_works(world, tmp_path, monkeypatch, strict_rmtree):
     monkeypatch.setenv("DRY_RUN", "1")
     capture(monkeypatch)
     made = []
     real = publish.tempfile.mkdtemp
     monkeypatch.setattr(publish.tempfile, "mkdtemp", lambda: made.append(real()) or made[-1])
-    real_rm = shutil.rmtree
-
-    def rmtree(path, ignore_errors=False, **kw):  # limpeza nunca derruba o passo: sem ignore_errors falha
-        if not ignore_errors and not kw:
-            raise OSError(f"limpeza sem ignore_errors: {path}")
-        real_rm(path, ignore_errors=ignore_errors, **kw)
-    monkeypatch.setattr(shutil, "rmtree", rmtree)
     (world / "fixes" / f"{event_name(EVENT)}.json").write_text(json.dumps({**FIX, "evidence": [{**FIX["evidence"][0], "value": "ausente (verificação feita)"}]}, ensure_ascii=False))
     (world / "result.json").write_text(json.dumps({**RESULT, "packages": [{**RESULT["packages"][0], "detail": "falha na ação"}]}, ensure_ascii=False))
     out = tmp_path / "out" / "nested"

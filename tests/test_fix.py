@@ -1,7 +1,6 @@
 import json
 import pathlib
 import re
-import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -44,16 +43,7 @@ PARENT_POM = """<project>
 """
 
 
-@pytest.fixture(autouse=True)
-def cleanup_failures_are_ignored(monkeypatch):
-    """A limpeza de diretório de prova nunca derruba a rodada: rmtree sem `ignore_errors=True` falha em qualquer chamada (menos nas internas do tempfile)."""
-    real = shutil.rmtree
-
-    def rmtree(path, ignore_errors=False, **kw):
-        if not ignore_errors and not kw:
-            raise OSError(f"limpeza sem ignore_errors: {path}")
-        real(path, ignore_errors=ignore_errors, **kw)
-    monkeypatch.setattr(shutil, "rmtree", rmtree)
+pytestmark = pytest.mark.usefixtures("strict_rmtree")  # vale para todos os testes do fix
 
 
 def ev(package, version, advisory="GHSA-599f-7c49-w659"):
@@ -496,9 +486,11 @@ def test_apply_applies_a_patch_and_fails_loud_on_a_bad_one(tmp_path):
 def test_release_plan_returns_the_exact_versions_the_pr_cites(tmp_path):
     _, v = fix.release_plan(poms(tmp_path, svc=("1.0.1", "1.0.0")), ("1.0.1", "1.0.1"))
     assert v == {"demo-parent": "1.0.1", "demo-lib": "1.0.1"}
-    edits, v = fix.release_plan(poms(tmp_path / "b", svc=("1.0.0", "1.0.0")) if (tmp_path / "b").mkdir() is None else None, ("1.0.0", "1.0.1"))
+    (tmp_path / "b").mkdir()
+    edits, v = fix.release_plan(poms(tmp_path / "b", svc=("1.0.0", "1.0.0")), ("1.0.0", "1.0.1"))
     assert edits == {"demo-service": [("set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1")]} and v == {"demo-parent": "1.0.0", "demo-lib": "1.0.1"}
-    edits, v = fix.release_plan(poms(tmp_path / "c") if (tmp_path / "c").mkdir() is None else None, ("1.0.1", "1.0.0"))  # só o parent é novo: a lib fica na versão que o serviço já usa
+    (tmp_path / "c").mkdir()
+    edits, v = fix.release_plan(poms(tmp_path / "c"), ("1.0.1", "1.0.0"))  # só o parent é novo: a lib fica na versão que o serviço já usa
     assert v == {"demo-parent": "1.0.1", "demo-lib": "1.0.0"}
 
 

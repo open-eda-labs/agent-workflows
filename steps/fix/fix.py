@@ -219,6 +219,7 @@ def _trial(base, us, keep):
         shutil.copytree(base[r], d / r, ignore=shutil.ignore_patterns("target"))
     return build_all(build_steps(d, us), us, d, keep) or rescan(d / SERVICE, d, keep)
 
+
 def residual(osv):
     """{pacote: ids dos advisories (id e aliases) que o re-scan ainda acusa}"""
     out = {}
