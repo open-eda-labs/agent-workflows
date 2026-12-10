@@ -118,7 +118,7 @@ def fake_run(calls, osv_rc=1, osv_stderr="", mvn_rc=0, clone_rc=0, rev_rc=0):
 @pytest.fixture
 def run_scan(tmp_path, monkeypatch):
     monkeypatch.setenv("REPOSITORY", "acme/demo-service")
-    monkeypatch.delenv("TRACEPARENT", raising=False)
+    monkeypatch.delenv("LAB_TRACEPARENT", raising=False)
     calls = []
     def go(**kw):
         monkeypatch.setattr(scan_mod.subprocess, "run", fake_run(calls, **kw))
@@ -148,7 +148,7 @@ def test_main_clones_builds_scans_and_writes_the_round(tmp_path, run_scan):
 
 def test_main_traceparent_comes_from_env_and_stale_events_are_dropped(tmp_path, run_scan, monkeypatch):
     tp = "00-" + "ab" * 16 + "-" + "cd" * 8 + "-01"
-    monkeypatch.setenv("TRACEPARENT", tp)
+    monkeypatch.setenv("LAB_TRACEPARENT", tp)
     (tmp_path / "work" / "events").mkdir(parents=True)
     (tmp_path / "work" / "events" / "velho.json").write_text("{}")
     run_scan()

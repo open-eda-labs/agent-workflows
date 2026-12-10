@@ -2,7 +2,7 @@
 
 Uso: SLACK_WEBHOOK_URL=<segredo> python -m steps.notify.notify [/work/publish]
 Entrada: result.json e prs.json (do publish). DRY_RUN=1 imprime a requisição em vez de enviar.
-O texto sai só de contagens, de repositório e número do PR e do trace_id da rodada (TRACEPARENT), montados aqui (D-13); nada do log do Maven entra.
+O texto sai só de contagens, de repositório e número do PR e do trace_id da rodada (LAB_TRACEPARENT), montados aqui (D-13); nada do log do Maven entra.
 """
 
 import json
@@ -20,7 +20,7 @@ def message(result, prs):
             f"Vuln fixer, rodada {result['round']}: {n['corrigido']} pacotes corrigidos, {n['voltou']} voltaram (precisam de migração de código), "
             f"{n['sem_correcao']} ainda acusados. Advisories restantes no re-scan: {result['advisories_restantes']}.",
             *[f"Revisar PR: https://github.com/{p['repository']}/pull/{p['number']}" for p in prs],
-            *([f"trace_id: {os.environ['TRACEPARENT'].split('-')[1]}"] if os.environ.get("TRACEPARENT") else []),
+            *([f"trace_id: {os.environ['LAB_TRACEPARENT'].split('-')[1]}"] if os.environ.get("LAB_TRACEPARENT") else []),
         ]),
         "mrkdwn": False,
         "unfurl_links": False,

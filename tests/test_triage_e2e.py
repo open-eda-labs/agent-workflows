@@ -14,7 +14,7 @@ SLACK = "https://hooks.slack.test/services/segredo-do-slack"
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
-    for n, v in {"EVENT_ID": ts.EVENT_ID, "EVENT_REF": ts.EVENT_REF, "TRACEPARENT": ts.TP_PARAM, "BASE_URL": "http://modelo.invalid/v1",
+    for n, v in {"EVENT_ID": ts.EVENT_ID, "EVENT_REF": ts.EVENT_REF, "LAB_TRACEPARENT": ts.TP_PARAM, "BASE_URL": "http://modelo.invalid/v1",
                  "MODEL": "triage", "TRIAGE_EVAL_API_KEY": "segredo-do-modelo", "SLACK_WEBHOOK_URL": SLACK}.items():
         monkeypatch.setenv(n, v)
     for n in ("DRY_RUN", "RESPONSE_FORMAT", "NO_THINK"):

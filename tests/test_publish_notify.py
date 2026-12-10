@@ -235,7 +235,7 @@ def test_publish_rejects_invalid_fix(world, tmp_path):
 def test_notify_dry_run_one_message_with_pr_links(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("DRY_RUN", "1")
     monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.example.test/segredo-de-teste")
-    monkeypatch.setenv("TRACEPARENT", "00-" + "ab" * 16 + "-" + "cd" * 8 + "-01")
+    monkeypatch.setenv("LAB_TRACEPARENT", "00-" + "ab" * 16 + "-" + "cd" * 8 + "-01")
     (tmp_path / "result.json").write_text(json.dumps(RESULT))
     (tmp_path / "prs.json").write_text(json.dumps([{"repository": "open-eda-labs/demo-parent", "number": 7}, {"repository": "open-eda-labs/demo-lib", "number": 8}]))
     notify.main(tmp_path)

@@ -60,7 +60,8 @@ spec:
             value: "{{workflow.parameters.event-id}}"
           - name: EVENT_REF
             value: "{{workflow.parameters.event-ref}}"
-          - name: TRACEPARENT
+          # Não TRACEPARENT: o Argo v4 injeta o dele no container depois deste e vence.
+          - name: LAB_TRACEPARENT
             value: "{{workflow.parameters.traceparent}}"
           # MinIO do lab-infra (namespace lab), sem TLS dentro do cluster.
           - name: S3_ENDPOINT

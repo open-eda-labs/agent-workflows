@@ -1,6 +1,6 @@
 """Passo load: baixa o evento normalizado de `event-ref` (S3/MinIO), valida contra o contrato e grava /work/event.json.
 
-Uso: EVENT_ID=<id> EVENT_REF=s3://<bucket>/events/<sha256>.json TRACEPARENT=<w3c> python -m steps.triage.load
+Uso: EVENT_ID=<id> EVENT_REF=s3://<bucket>/events/<sha256>.json LAB_TRACEPARENT=<w3c> python -m steps.triage.load
 S3_ENDPOINT, S3_ACCESS_KEY e S3_SECRET_KEY vêm de Secret; S3_SECURE=0 para MinIO sem TLS.
 O `dataref` (corpo bruto do emissor) nunca é lido aqui nem em passo nenhum (D-22, D-42).
 O `traceparent` é o do parâmetro do Workflow: uma entrega duplicada sobrescreve o evento guardado com outro traceparent.
@@ -62,7 +62,7 @@ def fetch_event(ref, event_id, traceparent, read):
 def main(work=None, read=None):
     work = work or work_dir()
     try:
-        event = fetch_event(os.environ.get("EVENT_REF", ""), os.environ.get("EVENT_ID", ""), os.environ.get("TRACEPARENT", ""), read or minio_reader())
+        event = fetch_event(os.environ.get("EVENT_REF", ""), os.environ.get("EVENT_ID", ""), os.environ.get("LAB_TRACEPARENT", ""), read or minio_reader())
     except (ValueError, OSError) as e:
         die(f"load: {e}")
     write_json(work, "event.json", event)

@@ -86,7 +86,7 @@ def test_fetch_event_traceparent_do_parametro_invalido():
 def load_env(monkeypatch):
     monkeypatch.setenv("EVENT_ID", ts.EVENT_ID)
     monkeypatch.setenv("EVENT_REF", ts.EVENT_REF)
-    monkeypatch.setenv("TRACEPARENT", ts.TP_PARAM)
+    monkeypatch.setenv("LAB_TRACEPARENT", ts.TP_PARAM)
 
 
 def test_load_main_grava_o_evento(tmp_path, load_env):
@@ -110,7 +110,7 @@ def test_load_main_falha_de_leitura_s3(tmp_path, load_env):
 
 
 def test_load_main_sem_env_falha(tmp_path, monkeypatch):
-    for n in ("EVENT_ID", "EVENT_REF", "TRACEPARENT"):
+    for n in ("EVENT_ID", "EVENT_REF", "LAB_TRACEPARENT"):
         monkeypatch.delenv(n, raising=False)
     with pytest.raises(SystemExit, match="event-ref"):
         load.main(tmp_path, lambda b, k: b"{}")

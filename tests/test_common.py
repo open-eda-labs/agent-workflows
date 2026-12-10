@@ -4,6 +4,7 @@ import pathlib
 from datetime import datetime, timezone
 
 import pytest
+import yaml
 
 from steps import common
 from steps.common import check_trace, recommendation, validate
@@ -46,14 +47,14 @@ def test_schema_rejects_inconsistent_documents():
 
 
 def test_check_trace_one_trace_per_round(monkeypatch):
-    monkeypatch.delenv("TRACEPARENT", raising=False)
+    monkeypatch.delenv("LAB_TRACEPARENT", raising=False)
     other = {**EVENT, "traceparent": "00-" + "ab" * 16 + "-" + "cd" * 8 + "-01"}
     check_trace([EVENT, EVENT])
     with pytest.raises(SystemExit):  # dois trace_id na mesma rodada
         check_trace([EVENT, other])
-    monkeypatch.setenv("TRACEPARENT", other["traceparent"])
+    monkeypatch.setenv("LAB_TRACEPARENT", other["traceparent"])
     check_trace([other])
-    with pytest.raises(SystemExit):  # evento de outro trace que o TRACEPARENT repassado
+    with pytest.raises(SystemExit):  # evento de outro trace que o LAB_TRACEPARENT repassado
         check_trace([EVENT])
 
 
@@ -85,3 +86,20 @@ def test_post_sends_json_with_the_given_headers(monkeypatch):
     assert common.post("https://x.test/b", {"k": 1}) == '{"ok": "ação"}'
     assert seen[0] == ("https://x.test/a", b'{"k": 1}', {"Content-type": "application/json", "Authorization": "Bearer t"}, 30)
     assert seen[1][2] == {"Content-type": "application/json"}
+
+
+def test_no_template_sets_argo_traceparent():
+    """O Argo v4 injeta TRACEPARENT no container depois do env do template e vence: o nosso se perderia."""
+    root = pathlib.Path(__file__).resolve().parent.parent / "workflows"
+    names = {e["name"] for p in root.glob("*.yaml") for doc in yaml.safe_load_all(p.read_text()) if doc for e in _envs(doc)}
+    assert "LAB_TRACEPARENT" in names and "TRACEPARENT" not in names
+
+
+def _envs(node):
+    if isinstance(node, dict):
+        yield from node.get("env") or []
+        for v in node.values():
+            yield from _envs(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _envs(v)
