@@ -142,4 +142,4 @@ N2: no `fix`, `N2_HOOK=/opt/n2/n2-adapter`, o adaptador do agent-step-images, qu
 - Rodada da lib atrás do parent: reconstrói o serviço só para o scan; não gera recommendation (nenhum advisory é fechado por ela) e o aviso do Slack diz 0 pacotes corrigidos.
 - Com PR aberto no branch `vuln-fix/<12 hex do patch do parent>` o `publish` sai com sucesso sem atualizar o PR; branch já existente sem PR aberto faz o `git push` falhar (falha fechada).
 - A recommendation do contrato é por advisory e `pr_number` não diz de qual repositório é; o link que o contrato manda o workflow montar (repositório do evento) apontaria para o serviço. O `notify` monta os links dos PRs a partir de `prs.json`. `manifest_path` do evento vale `target/bom.json` e o schema descreve o `pom.xml`. O schema não foi alterado.
-- Pinar as actions do CI por SHA (D-40); o lint do CI usa `open-eda-labs/.github/...lint.yml@main`, referência mutável.
+- O lint do CI usa `open-eda-labs/.github/...lint.yml@main`, referência mutável (as actions já vão por SHA de commit).
