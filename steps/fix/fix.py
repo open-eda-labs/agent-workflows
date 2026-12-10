@@ -242,7 +242,7 @@ def n2(base, ctx, u, r):
     """Gancho N2: um comando externo recebe o repositório que quebrou e o log; devolve patch.diff. Sem gancho (ou sem patch) mantém `r`.
     O patch vale para a unidade `u` e a prova se repete sobre o contexto `ctx` (as unidades já adotadas)."""
     hook = os.environ.get("N2_HOOK")
-    if not hook or not r["dir"]:
+    if not hook or r["ok"] or not r["dir"]:
         return r
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)

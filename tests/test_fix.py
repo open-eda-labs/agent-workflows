@@ -662,6 +662,13 @@ def test_n2_without_dir_or_hook_keeps_the_red_proof(monkeypatch):
     assert fix.n2({}, [], {"key": "k"}, r) is r
 
 
+def test_n2_skips_a_green_proof(tmp_path, monkeypatch):
+    """No passo 3 o gancho recebe toda prova, verde inclusive; a verde não tem `repo` e não vai ao N2 (achado no ensaio em k3d)."""
+    monkeypatch.setenv("N2_HOOK", "false")
+    r = {"ok": True, "dir": tmp_path, "osv": {}, "versions": {}}
+    assert fix.n2({}, [], {"key": "k"}, r) is r and tmp_path.exists()
+
+
 def test_summary_without_error_lines_shows_the_end_of_the_log():
     assert fix.summary("x" * 500 + "FIM") == ("x" * 500 + "FIM")[-200:]
     assert fix.summary("[ERROR] a\n[ERROR] b\n[ERROR] c\n") == "a | b"
