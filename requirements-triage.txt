@@ -1,0 +1,7 @@
+# Passos da triagem (imagem Dockerfile.triage). O triage-eval exige Python 3.13 e pina jsonschema e PyYAML: por isso não herda requirements.txt.
+jsonschema==4.26.0
+PyYAML==6.0.4
+rfc3339-validator==0.1.4
+minio==7.2.20
+# Commit completo do triage-eval (D-40); sobe só depois de um G-P1 (ADR-0013).
+triage-eval @ git+https://github.com/open-eda-labs/triage-eval@ede49a9373d2fdbba89a87aefbee218c2870b20e

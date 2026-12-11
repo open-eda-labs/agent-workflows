@@ -1,0 +1,11 @@
+# Evidência sintética do laboratório (D0): nenhum dado real. Formato: {coletor: {query_id: texto}}.
+prometheus:
+  http-server-p95-latency: "p95 de 3,4 s nos últimos 15 min, base de 0,3 s"
+  jvm-gc-pause-ratio: "pausas de GC em 2% do tempo, estável"
+  http-request-rate: "42 req/s, sem variação na janela"
+loki:
+  slow-request-logs: "37 requisições acima de 2 s em GET /orders, todas aguardando o banco"
+deploys:
+  recent-deploys: "nenhum deploy nas últimas 24 h"
+db:
+  slow-query-stats: "SELECT em orders sem índice por customer_id: média de 2,9 s, 36 execuções"

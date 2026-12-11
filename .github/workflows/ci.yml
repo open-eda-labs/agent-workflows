@@ -17,23 +17,38 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # Pendência: pinar por SHA de commit (D-40).
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5.3.0
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
         with:
           python-version: "3.12"
       - name: Instalar dependências
         run: pip install -r requirements-dev.txt
       - name: pytest
-        run: python -m pytest -q
+        run: python -m pytest -q --ignore-glob='tests/test_triage_*'
+
+  # A triagem tem as próprias dependências (o triage-eval exige Python 3.13 e pina jsonschema e PyYAML): ver requirements-triage.txt.
+  test-triage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: "3.13"
+      - name: Instalar dependências
+        run: pip install -r requirements-triage-dev.txt
+      - name: pytest
+        run: python -m pytest -q tests/test_triage_*.py
 
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       # A base é a imagem do harness (ADR-0007). Constrói do agent-step-images na branch de mesmo nome do PR (senão na main)
@@ -48,3 +63,5 @@ jobs:
       # Só constrói (sem push): pega erro de Dockerfile, de apt e de pip antes de a tag existir.
       - name: docker build
         run: docker build --tag agent-workflows-steps:ci .
+      - name: docker build (triagem)
+        run: docker build --file Dockerfile.triage --tag alert-triage-steps:ci .

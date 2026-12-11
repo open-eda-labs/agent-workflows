@@ -1,0 +1,12 @@
+# Repositório local do Maven que sobrevive entre rodadas (scan e fix), no namespace dos workflows. Dividido pelo resolver do Maven 3.9:
+# `cached/` guarda o que veio de fora (Central, GitHub Packages) e fica; `installed/` guarda o que as provas instalam e é apagado no início
+# de cada passo, para um parent ou lib de prova nunca valer numa rodada seguinte. Medido: `package` do demo-service em 129 s frio, 4 s quente.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: maven-cache
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi

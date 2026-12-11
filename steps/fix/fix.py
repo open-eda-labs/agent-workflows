@@ -8,7 +8,7 @@ serviço não tem patch. O Maven resolve parent e lib (settings.xml do GitHub Pa
 Entrada: /work/events/*.json, /work/shas.json e /work/repos/{demo-parent,demo-lib,demo-service} (clones do scan, levados ao SHA de shas.json).
 O alvo de cada pacote é a última release no Maven Central (versions-maven-plugin; pré-release fora). O fix nasce no parent
 (versões) e na lib; o serviço só sobe parent e lib. "Corrigido" = build verde + testes verdes + re-scan sem os advisories.
-Cada unidade de subida é provada sozinha (parent → lib → service); as que passam são combinadas, e uma combinação vermelha é
+Cada unidade de subida é provada sozinha (parent → lib → service; PROVAS em paralelo, cada uma com seu installed/ no repositório local); as que passam são combinadas, e uma combinação vermelha é
 bisseccionada. Antes de desistir de uma unidade chama o gancho N2 (N2_HOOK; vazio por padrão): `$N2_HOOK <in> <out>`, com
 <in>/repo (o repositório que quebrou) e <in>/error.log, e devolve <out>/patch.diff. Sem gancho, ou com gancho que falha, sai com
 código diferente de zero ou estoura o tempo, a unidade volta à versão anterior e a rodada segue.
@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from steps.common import EVIDENCE, check_trace, die, recommendation, ref
@@ -45,14 +46,22 @@ RETRIES, WAIT = 3, 30  # a única camada de retentativa: Maven Central devolve 4
 BUILD_NET = re.compile(r"Could not (transfer|find) artifact|Connection (reset|refused)|status code: (429|5[0-9][0-9])")
 PLUGIN_NET = re.compile(r"Could not transfer metadata [^\n]*\bcentral\b")  # o 401 do GitHub Packages anônimo é ruído
 TESTS = re.compile(r"There are test failures|Tests run:[^\n]*(Failures|Errors): [1-9]")
+PROVAS = 4  # provas sozinhas ao mesmo tempo: cada uma é um JVM do Maven
+# Repositório local dividido (Maven 3.9): o que vem de fora fica em cached/, compartilhado com lock de arquivo entre JVMs; o que cada prova instala, em installed/<prova>.
+LOCAL = ("-Daether.enhancedLocalRepository.split=true", "-Daether.syncContext.named.factory=file-lock", "-Daether.syncContext.named.nameMapper=file-gav")
 REASON = {"build": "build_failed", "resolve": "build_failed", "tests": "tests_failed", "timeout": "timeout"}
+
+
+def local_repo(d):
+    """Args do Maven da prova em `d`: o parent e a lib que ela instala só ela enxerga, mesmo com provas em paralelo (workflows/maven-cache.yaml)."""
+    return [*LOCAL, f"-Daether.enhancedLocalRepository.localPrefix=installed/{d.name}"]
 
 
 def mvn(cwd, *args):
     """(returncode, log, infra). `infra`: ainda sem resolver o Maven Central depois das tentativas."""
     for i in range(RETRIES):
         try:
-            r = subprocess.run(["mvn", "-B", "-ntp", *args], cwd=cwd, capture_output=True, text=True, timeout=1800)
+            r = subprocess.run(["mvn", "-B", "-ntp", *local_repo(pathlib.Path(cwd).parent), *args], cwd=cwd, capture_output=True, text=True, timeout=1800)
         except subprocess.TimeoutExpired:
             return 124, "timeout", False
         log = r.stdout + r.stderr
@@ -97,7 +106,7 @@ def release_plan(base, tags):
     Parent com release mais nova que o `<parent>` da lib: só a lib sobe (antes de qualquer outra subida). Senão, o serviço sobe parent e lib."""
     pom = lambda repo: (base[repo] / "pom.xml").read_text()
     parent_of = lambda repo: re.search(r"<parent>.*?<artifactId>demo-parent</artifactId>\s*<version>([^<]+)</version>", pom(repo), re.S)[1]
-    newer = lambda tag, cur: tag if tag and num(tag) > num(cur) else cur
+    newer = lambda tag, cur: max([cur, tag or cur], key=num)  # empate fica com `cur`
     parent, lib = tags
     if newer(parent, parent_of(LIB)) != parent_of(LIB):
         v = {PARENT: parent, LIB: patch_version(own_version(base[LIB], LIB))}
@@ -165,27 +174,32 @@ def fail(repo, kind, log, d=None, keep=False):
 
 def trial(base, us, keep=False):
     r = _trial(base, us, keep)
-    print(f"prova [{', '.join(u['key'] for u in us)}]: " + ("verde" if r["ok"] else f"{r['kind']} em {r['repo']}"), file=sys.stderr, flush=True)
+    print(f"prova [{', '.join(u['key'] for u in us)}]: " + ("verde" if r["ok"] else f"{r['kind']} em {r['repo']}"), file=sys.stderr)
     return r
 
 
-def _trial(base, us, keep):
-    """Aplica `us` sobre cópias de `base` e constrói parent → lib → service. Dict: ok, repo e kind do que quebrou, log, osv, versions."""
-    d = pathlib.Path(tempfile.mkdtemp())
-    for r in REPOS:
-        shutil.copytree(base[r], d / r, ignore=shutil.ignore_patterns("target"))
-    svc = d / SERVICE
+def failure_kind(log, infra):
+    """Por que o build quebrou: tempo esgotado, dependência não resolvida (`infra`), testes ou compilação."""
+    if log == "timeout":
+        return "timeout"
+    return "resolve" if infra else "tests" if TESTS.search(log) else "build"
+
+
+def build_steps(d, us):
+    """[(repo, edições do plugin, goal do build)] da prova em `d`. O goal do serviço é verify, o da lib e do parent é install."""
     if rel := next((u["release"] for u in us if "release" in u), None):  # rodada de release: parent e lib já estão publicados, só as edições do plano
-        steps = [(d / r, e, "verify" if r == SERVICE else "install") for r, e in rel.items()]
-    else:
-        p, lib = d / PARENT, d / LIB
-        pv, lv = patch_version(own_version(p, PARENT)), patch_version(own_version(lib, LIB))
-        edit_parent(p, us)
-        plugin(p, "set", f"-DnewVersion={pv}")
-        # (repo, comandos de versão, goal de build); o goal do serviço é verify, o da lib e do parent é install
-        steps = [(p, [], "install"),
-                 (lib, [("update-parent", f"-DparentVersion=[{pv}]"), ("set", f"-DnewVersion={lv}")], "install"),
-                 (svc, [("update-parent", f"-DparentVersion=[{pv}]"), ("set-property", "-Dproperty=demo-lib.version", f"-DnewVersion={lv}")], "verify")]
+        return [(d / r, e, "verify" if r == SERVICE else "install") for r, e in rel.items()]
+    p, lib = d / PARENT, d / LIB
+    pv, lv = patch_version(own_version(p, PARENT)), patch_version(own_version(lib, LIB))
+    edit_parent(p, us)
+    plugin(p, "set", f"-DnewVersion={pv}")
+    return [(p, [], "install"),
+            (lib, [("update-parent", f"-DparentVersion=[{pv}]"), ("set", f"-DnewVersion={lv}")], "install"),
+            (d / SERVICE, [("update-parent", f"-DparentVersion=[{pv}]"), ("set-property", "-Dproperty=demo-lib.version", f"-DnewVersion={lv}")], "verify")]
+
+
+def build_all(steps, us, d, keep):
+    """Edita, aplica os patches das unidades e constrói cada repositório em ordem. A prova vermelha do primeiro que quebra, ou None."""
     for repo, edits, goal in steps:
         for g, *a in edits:
             plugin(repo, g, *a)
@@ -194,16 +208,25 @@ def _trial(base, us, keep):
                 apply(repo, u["patch"][repo.name])
         rc, log, infra = mvn(repo, "-q", goal)
         if rc:
-            kind = "timeout" if log == "timeout" else "resolve" if infra else "tests" if TESTS.search(log) else "build"
-            return fail(repo.name, kind, log, d, keep)
+            return fail(repo.name, failure_kind(log, infra), log, d, keep)
+
+
+def rescan(svc, d, keep):
+    """Prova verde: re-scan do SBOM do serviço e as versões resolvidas. Sem `keep` o diretório sai (o diff final é lido dele; a prova isolada não precisa)."""
     osv = scan(svc)
     bom = json.loads((svc / "target" / "bom.json").read_text())["components"]
     versions = {f"{c.get('group', '')}:{c['name']}": c["version"] for c in bom}
-    r = {"ok": True, "osv": osv, "versions": versions, "dir": d}
-    if not keep:  # o diff final é lido do diretório; a prova isolada de cada unidade não precisa dele
-        r["dir"] = None
+    if not keep:
         shutil.rmtree(d, ignore_errors=True)
-    return r
+    return {"ok": True, "osv": osv, "versions": versions, "dir": d if keep else None}
+
+
+def _trial(base, us, keep):
+    """Aplica `us` sobre cópias de `base` e constrói parent → lib → service. Dict: ok, repo e kind do que quebrou, log, osv, versions."""
+    d = pathlib.Path(tempfile.mkdtemp())
+    for r in REPOS:
+        shutil.copytree(base[r], d / r, ignore=shutil.ignore_patterns("target"))
+    return build_all(build_steps(d, us), us, d, keep) or rescan(d / SERVICE, d, keep)
 
 
 def residual(osv):
@@ -219,7 +242,7 @@ def n2(base, ctx, u, r):
     """Gancho N2: um comando externo recebe o repositório que quebrou e o log; devolve patch.diff. Sem gancho (ou sem patch) mantém `r`.
     O patch vale para a unidade `u` e a prova se repete sobre o contexto `ctx` (as unidades já adotadas)."""
     hook = os.environ.get("N2_HOOK")
-    if not hook or not r["dir"]:
+    if not hook or r["ok"] or not r["dir"]:
         return r
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
@@ -227,7 +250,8 @@ def n2(base, ctx, u, r):
         (t / "in" / "error.log").write_text(r["log"])
         (t / "out").mkdir()
         try:
-            subprocess.run([*shlex.split(hook), str(t / "in"), str(t / "out")], check=True, timeout=HOOK_TIMEOUT)
+            env = {**os.environ, "MAVEN_ARGS": " ".join([os.environ.get("MAVEN_ARGS", ""), *local_repo(r["dir"])]).strip()}
+            subprocess.run([*shlex.split(hook), str(t / "in"), str(t / "out")], check=True, timeout=HOOK_TIMEOUT, env=env)
             patch = (t / "out" / "patch.diff").exists()
         except (subprocess.SubprocessError, OSError):  # falha, saída diferente de zero ou timeout: N2 não resolveu esta unidade
             patch = False
@@ -262,43 +286,53 @@ def count(osv):
     return sum(len(p.get("vulnerabilities", [])) for res in osv["results"] for p in res["packages"])
 
 
-def main(in_dir="/work", out="/work/fix"):
-    in_dir, out = pathlib.Path(in_dir), pathlib.Path(out)
+def load_events(in_dir):
     events = [json.loads(p.read_text()) for p in sorted((in_dir / "events").glob("*.json"))]
     check_trace(events)
-    base = {r: in_dir / "repos" / r for r in REPOS}
+    return events
+
+
+def pin_to_scan(in_dir, base):
+    """Leva os clones ao commit que o scan viu, não ao que main virou depois."""
     shas = json.loads((in_dir / "shas.json").read_text())
-    for r in REPOS:  # o commit que o scan viu, não o que main virou depois
+    for r in REPOS:
         subprocess.run(["git", "checkout", "-q", "--force", "--detach", shas[r]], cwd=base[r], check=True)
-    edits, rel_versions = release_plan(base, (release(PARENT), release(LIB)))
-    out.mkdir(parents=True, exist_ok=True)
-    shutil.copy(in_dir / "shas.json", out)
-    first = trial(base, [])  # sem unidades: prova que a base está verde, o piso do "sempre verde"
-    if not first["ok"]:
-        die(f"a base não fecha verde em {first['repo']} ({first['kind']}):\n" + first["log"])
-    all_units = units(events, (base[PARENT] / "pom.xml").read_text())
-    if edits:  # release nova: uma unidade só; na rodada da lib nenhum advisory é dela (o serviço só é reconstruído)
-        all_units = [{"key": "release", "carriers": set(), "release": edits, "packages": {} if LIB in edits else {e["data"]["package"]: e["data"]["installed_version"] for e in events}}]
-    # 1. cada unidade sozinha: ["verde" ou a prova vermelha]
-    alone = {u["key"]: trial(base, [u]) for u in all_units}
-    chosen = [u for u in all_units if alone[u["key"]]["ok"]]
-    # 2. as verdes juntas; combinação vermelha: a bisseção tira a culpada (no máximo MAX_VOLTAS vezes; passou disso, parte da base)
+
+
+def plan_units(events, base, edits):
+    """Unidades da rodada: a release nova (uma só; na rodada da lib nenhum advisory é dela, o serviço só é reconstruído) ou as dos advisories."""
+    if edits:
+        packages = {} if LIB in edits else {e["data"]["package"]: e["data"]["installed_version"] for e in events}
+        return [{"key": "release", "carriers": set(), "release": edits, "packages": packages}]
+    return units(events, (base[PARENT] / "pom.xml").read_text())
+
+
+def solo(base, all_units):
+    """Passo 1: cada unidade sozinha, PROVAS de cada vez. {chave: prova}, "verde" ou a prova vermelha."""
+    with ThreadPoolExecutor(PROVAS) as pool:
+        return dict(zip((u["key"] for u in all_units), pool.map(lambda u: trial(base, [u]), all_units)))
+
+
+def combine(base, chosen, first):
+    """Passo 2: as verdes juntas; combinação vermelha: a bisseção tira a culpada (no máximo MAX_VOLTAS vezes; passou disso, parte da base).
+    Devolve (unidades, prova verde delas); sem unidades, a prova é a da base."""
     voltas = 0
     while chosen:
         final = trial(base, chosen, keep=True)
         if final["ok"]:
-            break
+            return chosen, final
+        shutil.rmtree(final["dir"] or "", ignore_errors=True)
         if voltas == MAX_VOLTAS:
-            chosen = []  # o passo 3 refaz o conjunto de forma gulosa: uma unidade por vez, enquanto fica verde
-            break
+            break  # o passo 3 refaz o conjunto de forma gulosa: uma unidade por vez, enquanto fica verde
         bad, _ = culprit(base, chosen, final)
         chosen = [u for u in chosen if u is not bad]
-        shutil.rmtree(final["dir"] or "", ignore_errors=True)
         voltas += 1
-    if not chosen:
-        final = {**first, "dir": None}
-    # 3. as que ficaram de fora tentam de novo sobre o conjunto verde, uma por vez (uma depende da outra: commons-compress pede um commons-io novo);
-    # entra a que mantém tudo verde, e é essa prova (ou o N2) que explica a que não entrou
+    return [], {**first, "dir": None}
+
+
+def adopt_rest(base, all_units, chosen, final):
+    """Passo 3: as que ficaram de fora tentam de novo sobre o conjunto verde, uma por vez (uma depende da outra: commons-compress pede um commons-io novo);
+    entra a que mantém tudo verde, e é essa prova (ou o N2) que explica a que não entrou. Devolve (unidades, prova verde, {chave: prova vermelha})."""
     proof = {}
     for u in all_units:
         if u in chosen:
@@ -310,53 +344,73 @@ def main(in_dir="/work", out="/work/fix"):
         else:
             proof[u["key"]] = r
             shutil.rmtree(r["dir"] or "", ignore_errors=True)
+    return chosen, final, proof
+
+
+def package_row(u, pkg, frm, alone, red, final, left):
+    """Linha do result.json de um pacote da unidade `u`: `alone` é a prova isolada da unidade, `red` a vermelha que a deixou de fora (ou None)."""
+    row = {"package": pkg, "from": frm, "unit": u["key"], "sozinho": "verde" if alone["ok"] else f"{alone['kind']} em {alone['repo']}"}
+    if red:
+        return {**row, "status": "voltou", "repo": red["repo"], "kind": red["kind"], "detail": summary(red["log"])}
+    return {**row, "to": final["versions"].get(pkg), "status": "sem_correcao" if left.get(pkg) else "corrigido", "restam": sorted(left.get(pkg, []))}
+
+
+def write_patches(out, final, edits, rel_versions):
+    """Um patch.diff por repositório alterado, lido do diretório da prova verde final (que sai daqui). Devolve as versões novas."""
+    for r in REPOS:
+        if r == SERVICE and not edits:  # sem release publicada o serviço não tem a que apontar
+            continue
+        diff = subprocess.run(["git", "diff", "--no-color"], cwd=final["dir"] / r, capture_output=True, text=True, check=True).stdout
+        (out / r).mkdir(exist_ok=True)
+        (out / r / "patch.diff").write_text(diff)
+    versions = rel_versions or {PARENT: own_version(final["dir"] / PARENT, PARENT), LIB: own_version(final["dir"] / LIB, LIB)}
+    shutil.rmtree(final["dir"], ignore_errors=True)
+    return versions
+
+
+def event_doc(e, row, patched):
+    """(pasta de saída, documento) do evento: `fixes/` (advisory fechado; o publish monta a recommendation) ou `recommendations/` (failed e no_change)."""
+    d = e["data"]
+    level = {"level": "N2" if row["unit"] in patched else "N1"}  # o verde da unidade veio de patch do gancho N2?
+    to = {"to_version": row["to"]} if row.get("to") else {}
+    if row["status"] == "voltou":
+        ev = [ref("maven", "build-test", f"{row['kind']} falhou em {row['repo']}")]
+        return "recommendations", recommendation(e, "failed", {"ci_status": "failed", "rescan": "not_run", "evidence": ev}, REASON[row["kind"]])
+    if not {d["advisory_id"], *d.get("aliases", [])} & set(row["restam"]):
+        ev = [ref("maven", "build-test", "build e testes verdes em demo-lib e demo-service"), ref(EVIDENCE, "rescan", f"{d['advisory_id']} ausente do re-scan")]
+        return "fixes", {**to, **level, "ci_status": "pending", "rescan": "clean", "evidence": ev}
+    ev = [ref(EVIDENCE, "rescan", "advisory ainda presente no re-scan final")]
+    return "recommendations", recommendation(e, "no_change", {**to, **level, "ci_status": "passed", "rescan": "still_vulnerable", "evidence": ev})
+
+
+def main(in_dir="/work", out="/work/fix"):
+    in_dir, out = pathlib.Path(in_dir), pathlib.Path(out)
+    events = load_events(in_dir)
+    base = {r: in_dir / "repos" / r for r in REPOS}
+    pin_to_scan(in_dir, base)
+    edits, rel_versions = release_plan(base, (release(PARENT), release(LIB)))
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy(in_dir / "shas.json", out)
+    first = trial(base, [])  # sem unidades: prova que a base está verde, o piso do "sempre verde"
+    if not first["ok"]:
+        die(f"a base não fecha verde em {first['repo']} ({first['kind']}):\n" + first["log"])
+    all_units = plan_units(events, base, edits)
+    alone = solo(base, all_units)
+    chosen, final = combine(base, [u for u in all_units if alone[u["key"]]["ok"]], first)
+    chosen, final, proof = adopt_rest(base, all_units, chosen, final)
 
     left = residual(final["osv"])
-    packages = []
-    for u in all_units:
-        r = proof.get(u["key"])
-        a = alone[u["key"]]
-        for pkg, frm in u["packages"].items():
-            row = {"package": pkg, "from": frm, "unit": u["key"], "sozinho": "verde" if a["ok"] else f"{a['kind']} em {a['repo']}"}
-            if r:
-                row.update(status="voltou", repo=r["repo"], kind=r["kind"], detail=summary(r["log"]))
-            else:
-                row.update(to=final["versions"].get(pkg), status="sem_correcao" if left.get(pkg) else "corrigido", restam=sorted(left.get(pkg, [])))
-            packages.append(row)
+    packages = [package_row(u, pkg, frm, alone[u["key"]], proof.get(u["key"]), final, left) for u in all_units for pkg, frm in u["packages"].items()]
     by = {p["package"]: p for p in packages}
-
-    versions = {}
-    if chosen:
-        for r in REPOS:
-            if r == SERVICE and not edits:  # sem release publicada o serviço não tem a que apontar
-                continue
-            diff = subprocess.run(["git", "diff", "--no-color"], cwd=final["dir"] / r, capture_output=True, text=True, check=True).stdout
-            (out / r).mkdir(exist_ok=True)
-            (out / r / "patch.diff").write_text(diff)
-        versions = rel_versions or {PARENT: own_version(final["dir"] / PARENT, PARENT), LIB: own_version(final["dir"] / LIB, LIB)}
-        shutil.rmtree(final["dir"], ignore_errors=True)
+    versions = write_patches(out, final, edits, rel_versions) if chosen else {}
 
     for sub in ("fixes", "recommendations"):
         (out / sub).mkdir(exist_ok=True)
-    patched = {u["key"] for u in all_units if "patch" in u}  # o verde da unidade veio de patch do gancho N2
+    patched = {u["key"] for u in all_units if "patch" in u}
     for e in events:
-        d, row = e["data"], by.get(e["data"]["package"])
-        if not row:
-            continue
-        level = {"level": "N2" if row["unit"] in patched else "N1"}
-        gone = not {d["advisory_id"], *d.get("aliases", [])} & set(row.get("restam", []))
-        to = {"to_version": row["to"]} if row.get("to") else {}
-        if row["status"] == "voltou":
-            ev = [ref("maven", "build-test", f"{row['kind']} falhou em {row['repo']}")]
-            rec = recommendation(e, "failed", {"ci_status": "failed", "rescan": "not_run", "evidence": ev}, REASON[row["kind"]])
-        elif gone:
-            ev = [ref("maven", "build-test", "build e testes verdes em demo-lib e demo-service"), ref(EVIDENCE, "rescan", f"{d['advisory_id']} ausente do re-scan")]
-            (out / "fixes" / f"{event_name(e)}.json").write_text(json.dumps({**to, **level, "ci_status": "pending", "rescan": "clean", "evidence": ev}, ensure_ascii=False))
-            continue
-        else:
-            ev = [ref(EVIDENCE, "rescan", "advisory ainda presente no re-scan final")]
-            rec = recommendation(e, "no_change", {**to, **level, "ci_status": "passed", "rescan": "still_vulnerable", "evidence": ev})
-        (out / "recommendations" / f"{event_name(e)}.json").write_text(json.dumps(rec, ensure_ascii=False))
+        if row := by.get(e["data"]["package"]):
+            sub, doc = event_doc(e, row, patched)
+            (out / sub / f"{event_name(e)}.json").write_text(json.dumps(doc, ensure_ascii=False))
     shutil.copytree(in_dir / "events", out / "events", dirs_exist_ok=True)
     result = {"round": datetime.now(timezone.utc).strftime("%Y%m%d"), "org": events[0]["data"]["repository"].split("/")[0], "versions": versions,
               "advisories_restantes": count(final["osv"]), "packages": packages}

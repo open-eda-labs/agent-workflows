@@ -29,10 +29,7 @@ INCOMPLETE = re.compile(r"failed resolution|Error during extraction|API query fa
 
 def scan(repo, lockfile="target/bom.json"):
     """Roda o OSV-Scanner (fonte `native`: só Maven Central e base OSV, sem deps.dev). Retorna o JSON; falha se incompleto."""
-    r = subprocess.run(
-        ["osv-scanner", "scan", "source", "--data-source", "native", "-L", lockfile, "--format", "json"],
-        cwd=repo, capture_output=True, text=True,
-    )
+    r = subprocess.run(["osv-scanner", "scan", "source", "--data-source", "native", "-L", lockfile, "--format", "json"], cwd=repo, capture_output=True, text=True)
     if r.returncode not in (0, 1) or INCOMPLETE.search(r.stderr):  # 1 = achou vulnerabilidade; o log vai para stderr
         die("osv-scanner falhou ou resolveu a árvore de forma incompleta:\n" + r.stderr[-2000:])
     return json.loads(r.stdout)
@@ -85,18 +82,25 @@ def event_name(event):
     return hashlib.sha256(event["id"].encode()).hexdigest()[:12]
 
 
+BUILDS = (("demo-parent", "install"), ("demo-lib", "install"), ("demo-service", "package"))
+
+
+def prepare(work, org, name, goal):
+    """Clona (raso) o repositório se ainda não está no volume, instala/empacota sem testes no ~/.m2 e devolve o SHA do HEAD."""
+    d = work / "repos" / name
+    if not (d / ".git").exists():
+        subprocess.run(["git", "clone", "-q", "--depth", "1", f"https://github.com/{org}/{name}.git", str(d)], check=True)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=d, capture_output=True, text=True, check=True).stdout.strip()
+    r = subprocess.run(["mvn", "-B", "-ntp", "-q", goal, "-DskipTests"], cwd=d, capture_output=True, text=True)
+    if r.returncode:
+        die(f"mvn {goal} em {name} falhou:\n" + (r.stdout + r.stderr)[-2000:])
+    return sha
+
+
 def main(work="/work"):
     repository = os.environ["REPOSITORY"]
     work = pathlib.Path(work).resolve()
-    shas = {}
-    for name, goal in (("demo-parent", "install"), ("demo-lib", "install"), ("demo-service", "package")):
-        d = work / "repos" / name
-        if not (d / ".git").exists():
-            subprocess.run(["git", "clone", "-q", "--depth", "1", f"https://github.com/{repository.split('/')[0]}/{name}.git", str(d)], check=True)
-        shas[name] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=d, capture_output=True, text=True, check=True).stdout.strip()
-        r = subprocess.run(["mvn", "-B", "-ntp", "-q", goal, "-DskipTests"], cwd=d, capture_output=True, text=True)
-        if r.returncode:
-            die(f"mvn {goal} em {name} falhou:\n" + (r.stdout + r.stderr)[-2000:])
+    shas = {name: prepare(work, repository.split("/")[0], name, goal) for name, goal in BUILDS}
     repo = work / "repos" / "demo-service"
     osv = scan(repo)
     tp = traceparent()

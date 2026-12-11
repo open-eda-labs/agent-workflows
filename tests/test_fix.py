@@ -2,6 +2,8 @@ import json
 import pathlib
 import re
 import subprocess
+import tempfile
+import threading
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -40,6 +42,9 @@ PARENT_POM = """<project>
   </dependencyManagement>
 </project>
 """
+
+
+pytestmark = pytest.mark.usefixtures("strict_rmtree")  # vale para todos os testes do fix
 
 
 def ev(package, version, advisory="GHSA-599f-7c49-w659"):
@@ -153,11 +158,8 @@ def world(tmp_path):
 def fake_trial(tmp_path, red, together=(), residual=(), needs=None):
     """Executor falso: build vermelho para as chaves em `red`, para `together` só quando juntas, para `needs` {k: outra} sem a outra;
     advisory sobrando nos pacotes de `residual`."""
-    n = []
-
     def mk(us):
-        d = tmp_path / f"t{len(n)}"
-        n.append(d)
+        d = pathlib.Path(tempfile.mkdtemp(dir=tmp_path))  # as provas sozinhas rodam em paralelo: nome único sem contador
         for r in fix.REPOS:
             git_repo(d / r, bool(us))
         return d
@@ -166,7 +168,7 @@ def fake_trial(tmp_path, red, together=(), residual=(), needs=None):
         keys = {u["key"] for u in us}
         bad = next((k for k in sorted(u["key"] for u in us if "patch" not in u) if k in red), None)  # patch do gancho conserta a unidade
         if bad:
-            return {"ok": False, "repo": "demo-lib", "kind": "tests", "log": f"[ERROR] Tests run: 3, Failures: 1 em {bad}", "dir": mk(us) if keep else None}
+            return {"ok": False, "repo": "demo-lib", "kind": "tests", "log": f"[ERROR] Tests run: 3, Failures: 1 em {bad} (falha na ação)", "dir": mk(us) if keep else None}
         lacking = next((k for k in sorted(keys) if (needs or {}).get(k) not in keys | {None}), None)
         if lacking:
             return {"ok": False, "repo": "demo-lib", "kind": "tests", "log": f"[ERROR] NoClassDefFound em {lacking}", "dir": None}
@@ -179,11 +181,11 @@ def fake_trial(tmp_path, red, together=(), residual=(), needs=None):
     return trial
 
 
-def run_main(world, tmp_path, monkeypatch, plan=({}, {}), **kw):
-    monkeypatch.setattr(fix, "trial", fake_trial(tmp_path, **kw))
+def run_main(world, tmp_path, monkeypatch, plan=({}, {}), out=None, scratch=None, **kw):
+    monkeypatch.setattr(fix, "trial", fake_trial(scratch or tmp_path, **kw))
     monkeypatch.setattr(fix, "release", lambda repo: None)
     monkeypatch.setattr(fix, "release_plan", lambda base, tags: plan)  # sem release nova por padrão
-    out = tmp_path / "out"
+    out = out or tmp_path / "out"
     fix.main(world, out)
     return out, json.loads((out / "result.json").read_text())
 
@@ -408,3 +410,320 @@ def test_lib_round_has_lib_patch_and_no_recommendations(world, tmp_path, monkeyp
     out, result = run_main(world, tmp_path, monkeypatch, plan=plan, red=set())
     assert capsys.readouterr().out.strip() == "ready" and result["packages"] == [] and not list((out / "fixes").glob("*.json")) and not list((out / "recommendations").glob("*.json"))
     assert (out / fix.LIB / "patch.diff").read_text().startswith("diff --git")
+
+
+def test_trial_pins_the_exact_parent_it_just_installed(world, monkeypatch):
+    # sem colchetes, update-parent escolhe o maior parent que achar (~/.m2 ou GitHub Packages) e a prova fica verde por engano
+    base = {r: world / "repos" / r for r in fix.REPOS}
+    pv = fix.patch_version(fix.own_version(base[fix.PARENT], fix.PARENT))
+    calls = []
+    monkeypatch.setattr(fix, "edit_parent", lambda p, us: None)
+    monkeypatch.setattr(fix, "plugin", lambda cwd, goal, *a: calls.append((cwd.name, goal, *a)))
+    monkeypatch.setattr(fix, "mvn", lambda cwd, *a: (1, "[ERROR] boom", False) if cwd.name == fix.SERVICE else (0, "", False))
+    r = fix._trial(base, [], False)
+    assert not r["ok"] and r["repo"] == fix.SERVICE
+    assert [c for c in calls if c[1] == "update-parent"] == [
+        (fix.LIB, "update-parent", f"-DparentVersion=[{pv}]"),
+        (fix.SERVICE, "update-parent", f"-DparentVersion=[{pv}]"),
+    ]
+
+
+# --- mvn, plugin, release: o que o código pede ao subprocesso e o que ele mostra quando falha ---
+
+def test_mvn_runs_in_cwd_capturing_text_and_does_not_retry_a_green_log(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(fix.subprocess, "run", lambda args, **kw: seen.append((args, kw)) or SimpleNamespace(returncode=0, stdout="Could not find artifact ", stderr="a:b"))
+    assert fix.mvn(tmp_path, "-q", "verify") == (0, "Could not find artifact a:b", False)  # rc 0: texto de erro de rede no log não é infra nem repete
+    local = ["-Daether.enhancedLocalRepository.split=true", "-Daether.syncContext.named.factory=file-lock", "-Daether.syncContext.named.nameMapper=file-gav",
+             f"-Daether.enhancedLocalRepository.localPrefix=installed/{tmp_path.parent.name}"]  # cwd é <prova>/<repositório>
+    assert seen == [(["mvn", "-B", "-ntp", *local, "-q", "verify"], {"cwd": tmp_path, "capture_output": True, "text": True, "timeout": 1800})]
+
+
+def test_alone_proofs_run_side_by_side_and_keep_their_keys(monkeypatch):
+    gate = threading.Barrier(fix.PROVAS, timeout=5)  # só abre com PROVAS provas ao mesmo tempo; em série estoura o tempo
+    monkeypatch.setattr(fix, "trial", lambda base, us, keep=False: gate.wait() is None or {"ok": us[0]["key"] != "k1", "key": us[0]["key"], "keep": keep})
+    us = [{"key": f"k{i}"} for i in range(fix.PROVAS)]
+    alone = fix.solo({}, us)
+    assert list(alone) == [u["key"] for u in us]
+    assert all(r["key"] == k and r["keep"] is False and r["ok"] == (k != "k1") for k, r in alone.items())
+
+
+def test_n2_hook_builds_with_the_failed_proof_local_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("N2_HOOK", hook(tmp_path, 'printf %s "$MAVEN_ARGS" > "$2/patch.diff"'))
+    monkeypatch.setenv("MAVEN_ARGS", "-s /etc/maven/settings.xml")
+    monkeypatch.setattr(fix, "trial", lambda base, us, keep=False: {"ok": True, "dir": None})
+    bad = tmp_path / "prova1"
+    git_repo(bad / "demo-lib", True)
+    u = {"key": "k"}
+    fix.n2({}, [], u, {"ok": False, "repo": "demo-lib", "kind": "tests", "log": "falhou", "dir": bad})
+    assert u["patch"]["demo-lib"] == " ".join(["-s /etc/maven/settings.xml", *fix.local_repo(bad)])  # o parent que a prova instalou fica visível
+    assert fix.local_repo(bad)[-1] == "-Daether.enhancedLocalRepository.localPrefix=installed/prova1"
+
+
+def test_mvn_waits_longer_after_each_infra_failure(monkeypatch, tmp_path):
+    sleeps = []
+    monkeypatch.setattr(fix.time, "sleep", sleeps.append)
+    monkeypatch.setattr(fix, "WAIT", 10)
+    monkeypatch.setattr(fix.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="status code: 429", stderr=""))
+    assert fix.mvn(tmp_path, "verify") == (1, "status code: 429", True)
+    assert sleeps == [10, 20, 30]
+
+
+def test_mvn_does_not_retry_a_real_build_failure_or_a_timeout(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(fix.subprocess, "run", lambda *a, **k: calls.append(1) or SimpleNamespace(returncode=1, stdout="[ERROR] cannot find symbol", stderr=""))
+    assert fix.mvn(tmp_path, "verify") == (1, "[ERROR] cannot find symbol", False) and len(calls) == 1
+
+    def timeout(*a, **k):
+        raise subprocess.TimeoutExpired("mvn", 1800)
+    monkeypatch.setattr(fix.subprocess, "run", timeout)
+    assert fix.mvn(tmp_path, "verify") == (124, "timeout", False)
+
+
+def test_plugin_failure_shows_the_end_of_the_log(monkeypatch, tmp_path):
+    monkeypatch.setattr(fix, "mvn", lambda cwd, *a: (1, "x" * 3000 + "FIM", False))
+    with pytest.raises(SystemExit) as e:
+        fix.plugin(tmp_path, "set")
+    assert str(e.value) == "erro: versions:set falhou ou ficou incompleto:\n" + ("x" * 3000 + "FIM")[-2000:]
+
+
+def test_release_failure_shows_the_end_of_stderr(monkeypatch):
+    monkeypatch.setattr(fix.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=128, stdout="", stderr="e" * 900 + "FIM"))
+    with pytest.raises(SystemExit) as e:
+        fix.release("demo-lib")
+    assert str(e.value) == "erro: git ls-remote --tags de demo-lib falhou:\n" + ("e" * 900 + "FIM")[-500:]
+
+
+def test_apply_applies_a_patch_and_fails_loud_on_a_bad_one(tmp_path):
+    git_repo(tmp_path / "r", True)
+    patch = sh(tmp_path / "r", "diff", "--no-color") + "\n"
+    sh(tmp_path / "r", "checkout", "pom.xml")
+    fix.apply(tmp_path / "r", patch)
+    assert "1.0.1" in (tmp_path / "r" / "pom.xml").read_text()
+    with pytest.raises(subprocess.CalledProcessError):
+        fix.apply(tmp_path / "r", patch)  # já aplicado: não aplica de novo
+
+
+def test_release_plan_returns_the_exact_versions_the_pr_cites(tmp_path):
+    _, v = fix.release_plan(poms(tmp_path, svc=("1.0.1", "1.0.0")), ("1.0.1", "1.0.1"))
+    assert v == {"demo-parent": "1.0.1", "demo-lib": "1.0.1"}
+    (tmp_path / "b").mkdir()
+    edits, v = fix.release_plan(poms(tmp_path / "b", svc=("1.0.0", "1.0.0")), ("1.0.0", "1.0.1"))
+    assert edits == {"demo-service": [("set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1")]} and v == {"demo-parent": "1.0.0", "demo-lib": "1.0.1"}
+    (tmp_path / "c").mkdir()
+    edits, v = fix.release_plan(poms(tmp_path / "c"), ("1.0.1", "1.0.0"))  # só o parent é novo: a lib fica na versão que o serviço já usa
+    assert v == {"demo-parent": "1.0.1", "demo-lib": "1.0.0"}
+
+
+def test_edit_parent_keeps_existing_carriers_out_of_the_new_entries(tmp_path, monkeypatch):
+    (tmp_path / "pom.xml").write_text(PARENT_POM)
+    monkeypatch.setattr(fix, "plugin", lambda *a: None)
+    fix.edit_parent(tmp_path, fix.units([ev("org.apache.logging.log4j:log4j-core", "2.14.1"), ev("com.fasterxml.jackson.core:jackson-core", "2.13.2")], PARENT_POM))
+    assert (tmp_path / "pom.xml").read_text() == PARENT_POM  # só carriers que o parent já declara: nenhuma entrada nova
+
+
+# --- fail, trial e _trial ---
+
+def test_fail_drops_the_dir_unless_kept_and_keeps_the_end_of_the_log(tmp_path):
+    d = tmp_path / "d"
+    d.mkdir()
+    r = fix.fail("demo-lib", "tests", "a" * 4000 + "FIM", d)  # sem keep: o diretório sai
+    assert not d.exists() and r == {"ok": False, "repo": "demo-lib", "kind": "tests", "log": ("a" * 4000 + "FIM")[-3000:], "dir": None}
+    d.mkdir()
+    assert fix.fail("demo-lib", "tests", "x", d, keep=True)["dir"] == d and d.exists()
+    assert fix.fail("demo-lib", "build", "x", tmp_path / "ausente")["dir"] is None  # diretório que já não existe: limpeza não falha
+
+
+def test_trial_does_not_keep_by_default_and_reports_on_stderr(monkeypatch, capsys):
+    seen = []
+    answers = iter([{"ok": True}, {"ok": False, "kind": "tests", "repo": "demo-lib"}])
+    monkeypatch.setattr(fix, "_trial", lambda base, us, keep: seen.append(keep) or next(answers))
+    assert fix.trial({}, [{"key": "a"}, {"key": "b"}])["ok"]
+    assert not fix.trial({}, [{"key": "c"}])["ok"]
+    assert seen == [False, False]
+    cap = capsys.readouterr()
+    assert cap.out == "" and cap.err == "prova [a, b]: verde\nprova [c]: tests em demo-lib\n"
+
+
+@pytest.mark.parametrize("log, infra, kind", [
+    ("timeout", False, "timeout"), ("timeout", True, "timeout"), ("Could not find artifact", True, "resolve"),
+    ("[ERROR] There are test failures.", False, "tests"), ("[ERROR] cannot find symbol", False, "build"),
+])
+def test_failure_kind(log, infra, kind):
+    assert fix.failure_kind(log, infra) == kind
+
+
+def stub_build(monkeypatch, scan_osv=None):
+    """plugin, mvn e scan falsos que anotam o que foi pedido, em ordem, e o pom de cada repositório no momento do mvn."""
+    calls = []
+    monkeypatch.setattr(fix, "plugin", lambda cwd, goal, *a: calls.append(("plugin", cwd.name, goal, *a)))
+    monkeypatch.setattr(fix, "edit_parent", lambda p, us: calls.append(("edit_parent", p.name)))
+
+    def mvn(cwd, *a):
+        calls.append(("mvn", cwd.name, *a, "9.9.9" in (cwd / "pom.xml").read_text()))  # o pom já traz o patch do gancho?
+        return 0, "", False
+
+    def scan(svc):
+        (svc / "target").mkdir()
+        (svc / "target" / "bom.json").write_text(json.dumps({"components": [{"group": "g", "name": "a", "version": "1"}, {"name": "b", "version": "2"}]}))
+        calls.append(("scan", svc.name))
+        return scan_osv or {"results": []}
+    monkeypatch.setattr(fix, "mvn", mvn)
+    monkeypatch.setattr(fix, "scan", scan)
+    return calls
+
+
+def bases(world):
+    return {r: world / "repos" / r for r in fix.REPOS}
+
+
+def test_trial_release_round_runs_only_the_plan_edits(world, monkeypatch):
+    calls = stub_build(monkeypatch)
+    plan = {fix.LIB: [("update-parent", "-Dx")], fix.SERVICE: [("set", "-Dy")]}
+    r = fix._trial(bases(world), [{"key": "release", "release": plan}], True)
+    assert calls == [("plugin", "demo-lib", "update-parent", "-Dx"), ("mvn", "demo-lib", "-q", "install", False),
+                     ("plugin", "demo-service", "set", "-Dy"), ("mvn", "demo-service", "-q", "verify", False), ("scan", "demo-service")]
+    assert r["ok"] and r["osv"] == {"results": []} and r["versions"] == {"g:a": "1", ":b": "2"} and r["dir"].is_dir()
+    assert not (r["dir"] / "demo-parent" / "target").exists() and (r["dir"] / "demo-lib" / "pom.xml").exists()
+
+
+def test_trial_without_keep_drops_the_dir(world, monkeypatch):
+    stub_build(monkeypatch)
+    seen = []
+    real = fix.tempfile.mkdtemp
+    monkeypatch.setattr(fix.tempfile, "mkdtemp", lambda: seen.append(real()) or seen[-1])
+    r = fix._trial(bases(world), [], False)
+    assert r["ok"] and r["dir"] is None and not pathlib.Path(seen[0]).exists()
+
+
+def test_trial_full_round_edits_parent_then_lib_then_service_with_patches(world, monkeypatch):
+    calls = stub_build(monkeypatch)
+    lib_patch = "diff --git a/pom.xml b/pom.xml\n--- a/pom.xml\n+++ b/pom.xml\n@@ -1,2 +1,2 @@\n <artifactId>demo-lib</artifactId>\n-<version>1.0.0</version>\n+<version>9.9.9</version>\n"
+    r = fix._trial(bases(world), [{"key": "k", "patch": {"demo-lib": lib_patch}}], True)
+    assert calls == [
+        ("edit_parent", "demo-parent"), ("plugin", "demo-parent", "set", "-DnewVersion=1.0.1"),
+        ("mvn", "demo-parent", "-q", "install", False),
+        ("plugin", "demo-lib", "update-parent", "-DparentVersion=[1.0.1]"), ("plugin", "demo-lib", "set", "-DnewVersion=1.0.1"),
+        ("mvn", "demo-lib", "-q", "install", True),  # o patch do gancho entrou antes do build, só no repositório dele
+        ("plugin", "demo-service", "update-parent", "-DparentVersion=[1.0.1]"), ("plugin", "demo-service", "set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1"),
+        ("mvn", "demo-service", "-q", "verify", False), ("scan", "demo-service"),
+    ]
+    assert r["ok"]
+
+
+@pytest.mark.parametrize("log, infra, kind", [("timeout", False, "timeout"), ("x", True, "resolve"), ("Tests run: 2, Failures: 1", False, "tests"), ("x", False, "build")])
+def test_trial_red_build_stops_at_the_repo_that_broke(world, monkeypatch, log, infra, kind):
+    calls = stub_build(monkeypatch)
+    monkeypatch.setattr(fix, "mvn", lambda cwd, *a: (1, log, infra) if cwd.name == "demo-lib" else (0, "", False))
+    r = fix._trial(bases(world), [], True)
+    assert (r["ok"], r["repo"], r["kind"], r["log"]) == (False, "demo-lib", kind, log) and r["dir"].is_dir()
+    assert ("scan", "demo-service") not in calls
+    r = fix._trial(bases(world), [], False)
+    assert r["dir"] is None
+
+
+# --- culprit, combine, n2, summary ---
+
+@pytest.mark.parametrize("n, bad", [(1, 0), (2, 0), (2, 1), (5, 0), (5, 2), (5, 4), (8, 5)])
+def test_culprit_is_the_first_unit_whose_prefix_is_red(monkeypatch, n, bad):
+    us = [{"key": f"u{i}"} for i in range(n)]
+    asked = []
+    monkeypatch.setattr(fix, "trial", lambda base, sub, keep=False: asked.append(len(sub)) or ({"ok": True} if len(sub) <= bad else {"ok": False, "log": f"vermelho {len(sub)}"}))
+    unit, red = fix.culprit({}, us, {"ok": False, "log": "inicial"})
+    assert unit is us[bad] and all(0 < k < n for k in asked)
+    assert red["log"] == (f"vermelho {bad + 1}" if bad + 1 < n else "inicial")  # a prova vermelha da menor fatia testada
+
+
+def test_combine_removes_the_culprit_up_to_max_voltas_then_gives_up_to_the_base(monkeypatch):
+    first = {"ok": True, "osv": "base", "dir": None}
+    monkeypatch.setattr(fix, "MAX_VOLTAS", 1)
+    made = []
+
+    def trial(base, us, keep=False):
+        d = pathlib.Path(tempfile.mkdtemp())
+        made.append(d)
+        return {"ok": len(us) <= 1, "dir": d}
+    monkeypatch.setattr(fix, "trial", trial)
+    monkeypatch.setattr(fix, "culprit", lambda base, us, bad: (us[0], bad))
+    us = [{"key": k} for k in "abc"]
+    chosen, final = fix.combine({}, list(us), first)
+    assert chosen == [] and final == {**first, "dir": None}  # 3 → 2 → ainda vermelho com a volta esgotada: parte da base
+    assert len(made) == 2 and not any(d.exists() for d in made)  # a prova vermelha de cada volta é limpa
+    monkeypatch.setattr(fix, "MAX_VOLTAS", 2)
+    chosen, final = fix.combine({}, list(us), first)
+    assert chosen == us[2:] and final["ok"] and final["dir"].exists()  # 3 → 2 → 1: fecha na segunda volta
+    chosen, final = fix.combine({}, [], first)
+    assert chosen == [] and final == {**first, "dir": None}
+
+
+def test_n2_without_dir_or_hook_keeps_the_red_proof(monkeypatch):
+    monkeypatch.setenv("N2_HOOK", "true")
+    r = {"ok": False, "dir": None, "repo": "demo-lib"}
+    assert fix.n2({}, [], {"key": "k"}, r) is r
+
+
+def test_n2_skips_a_green_proof(tmp_path, monkeypatch):
+    """No passo 3 o gancho recebe toda prova, verde inclusive; a verde não tem `repo` e não vai ao N2 (achado no ensaio em k3d)."""
+    monkeypatch.setenv("N2_HOOK", "false")
+    r = {"ok": True, "dir": tmp_path, "osv": {}, "versions": {}}
+    assert fix.n2({}, [], {"key": "k"}, r) is r and tmp_path.exists()
+
+
+def test_summary_without_error_lines_shows_the_end_of_the_log():
+    assert fix.summary("x" * 500 + "FIM") == ("x" * 500 + "FIM")[-200:]
+    assert fix.summary("[ERROR] a\n[ERROR] b\n[ERROR] c\n") == "a | b"
+
+
+# --- main: a rodada inteira ---
+
+def test_main_writes_org_result_and_rerun_over_an_existing_out_works(world, tmp_path, monkeypatch, capsys):
+    out, result = run_main(world, tmp_path, monkeypatch, red={"org.json@20220320"}, residual={"org.eclipse.jetty:jetty-server"})
+    assert result["org"] == "open-eda-labs" and re.fullmatch(r"[0-9]{8}", result["round"])
+    raw = (out / "result.json").read_text()
+    assert raw.startswith('{\n "round"') and "falha na ação" in raw  # indent=1 e UTF-8 de verdade, sem \u
+    rec = next((out / "recommendations").glob("*.json")).read_text()
+    assert "não" in rec
+    (scratch := tmp_path / "again").mkdir()
+    out2, again = run_main(world, tmp_path, monkeypatch, out=out, scratch=scratch, red={"org.json@20220320"}, residual={"org.eclipse.jetty:jetty-server"})
+    assert out2 == out and again["packages"] == result["packages"]
+    assert (out / "events").is_dir() and (out / fix.PARENT / "patch.diff").exists()
+
+
+def test_main_org_is_the_one_of_the_first_event(world, tmp_path, monkeypatch):
+    second = sorted((world / "events").glob("*.json"))[1]
+    e = json.loads(second.read_text())
+    e["data"]["repository"] = "outra-org/demo-service"
+    second.write_text(json.dumps(e))
+    _, result = run_main(world, tmp_path, monkeypatch, red=set())
+    assert result["org"] == "open-eda-labs"
+
+
+def test_main_creates_missing_parents_of_out(world, tmp_path, monkeypatch):
+    out, _ = run_main(world, tmp_path, monkeypatch, out=tmp_path / "a" / "b" / "fix", red=set())
+    assert (out / "result.json").exists()
+
+
+def test_main_dies_when_the_base_is_not_green(world, tmp_path, monkeypatch):
+    monkeypatch.setattr(fix, "release", lambda repo: None)
+    monkeypatch.setattr(fix, "release_plan", lambda base, tags: ({}, {}))
+    monkeypatch.setattr(fix, "trial", lambda base, us, keep=False: {"ok": False, "repo": "demo-parent", "kind": "build", "log": "LOG-DA-BASE"})
+    with pytest.raises(SystemExit) as e:
+        fix.main(world, tmp_path / "out")
+    assert str(e.value) == "erro: a base não fecha verde em demo-parent (build):\nLOG-DA-BASE"
+
+
+def test_main_fails_when_a_scan_sha_is_unknown(world, tmp_path, monkeypatch):
+    (world / "shas.json").write_text(json.dumps({r: "0" * 40 for r in fix.REPOS}))
+    monkeypatch.setattr(fix, "release", lambda repo: pytest.fail("antes do checkout nada de rede"))
+    with pytest.raises(subprocess.CalledProcessError):
+        fix.main(world, tmp_path / "out")
+
+
+def test_main_patch_comes_from_git_diff_of_the_green_proof_dir(world, tmp_path, monkeypatch):
+    out, _ = run_main(world, tmp_path, monkeypatch, red=set())
+    assert "1.0.1" in (out / fix.PARENT / "patch.diff").read_text()
+    broken = tmp_path / "x"
+    for r in fix.REPOS:
+        (broken / r).mkdir(parents=True)
+    with pytest.raises(subprocess.CalledProcessError):  # diretório que não é repositório git: falha alta, não patch vazio
+        fix.write_patches(tmp_path / "w", {"dir": broken}, {}, {})

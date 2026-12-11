@@ -1,0 +1,9 @@
+# Evidência sintética do laboratório (D0): nenhum dado real. Formato: {coletor: {query_id: texto}}.
+prometheus:
+  dependency-probe-success: "sonda de inventory-api falhando desde 09:12"
+  outbound-error-ratio: "100% de erro nas chamadas a inventory-api"
+loki:
+  dependency-connect-logs: "connection refused para inventory-api:8080, 64 ocorrências"
+  auth-failure-logs: "sem falhas de autenticação"
+deploys:
+  recent-deploys: "nenhum deploy nas últimas 24 h"
