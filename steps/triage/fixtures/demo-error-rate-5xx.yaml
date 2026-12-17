@@ -1,0 +1,10 @@
+# Evidência sintética do laboratório (D0): nenhum dado real. Formato: {coletor: {query_id: texto}}.
+prometheus:
+  http-5xx-ratio: "18% de respostas 5xx desde 14:02, base de 0,1%"
+  jvm-heap-usage: "heap em 55%, sem pressão"
+loki:
+  error-stack-traces: "NullPointerException em PaymentClient.charge, 112 ocorrências desde 14:02"
+  dependency-error-logs: "sem erros em chamadas a dependências"
+deploys:
+  recent-deploys: "demo-service 1.4.2 implantado às 14:01"
+  config-changes: "nenhuma mudança de configuração nas últimas 24 h"

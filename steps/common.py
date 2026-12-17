@@ -21,15 +21,15 @@ ACTION = {
 
 
 def traceparent():
-    """O traceparent da rodada: o de TRACEPARENT, se definido; senão um novo (W3C, versão 00)."""
-    return os.environ.get("TRACEPARENT") or f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
+    """O traceparent da rodada: o de LAB_TRACEPARENT, se definido; senão um novo (W3C, versão 00)."""
+    return os.environ.get("LAB_TRACEPARENT") or f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
 
 
 def check_trace(events):
-    """Todos os eventos da rodada têm o mesmo trace_id (e o de TRACEPARENT, se definido)."""
+    """Todos os eventos da rodada têm o mesmo trace_id (e o de LAB_TRACEPARENT, se definido)."""
     ids = {e["traceparent"].split("-")[1] for e in events}
-    if len(ids) > 1 or (os.environ.get("TRACEPARENT") and ids and ids != {os.environ["TRACEPARENT"].split("-")[1]}):
-        die(f"eventos da rodada com trace_id diferentes entre si ou de TRACEPARENT: {sorted(ids)}")
+    if len(ids) > 1 or (os.environ.get("LAB_TRACEPARENT") and ids and ids != {os.environ["LAB_TRACEPARENT"].split("-")[1]}):
+        die(f"eventos da rodada com trace_id diferentes entre si ou de LAB_TRACEPARENT: {sorted(ids)}")
 
 
 def validate(doc, name):
@@ -58,17 +58,10 @@ def recommendation(event, status, fix, failure_reason=None, pr_number=None, patc
     if pr_number:
         fix.update(pr_number=pr_number, patch_sha256=patch_sha256)
     kind, text = ACTION[status]
-    doc = {
-        "kind": "vuln_fix",
-        "status": status,
-        "trace_id": event["traceparent"].split("-")[1],
-        "event": {"source": event["source"], "id": event["id"]},
-        "versions": {"schema": SCHEMA_VERSION, **n2_versions(fix["level"])},
-        "hypotheses": [],
-        "not_enough_evidence": False,
-        "suggested_action": {"type": kind, "text": text},
-        "fix": fix,
-    }
+    trace_id = event["traceparent"].split("-")[1]
+    versions = {"schema": SCHEMA_VERSION, **n2_versions(fix["level"])}
+    doc = {"kind": "vuln_fix", "status": status, "trace_id": trace_id, "event": {"source": event["source"], "id": event["id"]}, "versions": versions}
+    doc |= {"hypotheses": [], "not_enough_evidence": False, "suggested_action": {"type": kind, "text": text}, "fix": fix}
     if failure_reason:
         doc["failure_reason"] = failure_reason
     return validate(doc, "recommendation")

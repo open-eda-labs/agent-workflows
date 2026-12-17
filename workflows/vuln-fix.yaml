@@ -24,6 +24,12 @@ spec:
     - name: maven-settings
       configMap:
         name: maven-settings
+    - name: maven-cache
+      persistentVolumeClaim:
+        claimName: maven-cache
+  # Mantém o /work de uma rodada que falhou, para `argo retry` não refazer o fix (cerca de 37 min).
+  volumeClaimGC:
+    strategy: OnWorkflowSuccess
   # O laboratório não tem artifact repository: os passos trocam arquivos por este volume (/work), que o scan enche (repos, shas.json, events).
   volumeClaimTemplates:
     - metadata:
@@ -69,15 +75,21 @@ spec:
       inputs:
         parameters:
           - name: traceparent
+      # Um passo por vez no maven-cache: outro apagaria o installed/ no meio desta prova.
+      synchronization:
+        mutexes:
+          - name: maven-cache
       container:
         image: ghcr.io/open-eda-labs/agent-workflows-steps:0.2.0
-        command: [python, -m, steps.fix.fix]
+        # O installed/ de outra rodada não vale aqui (workflows/maven-cache.yaml).
+        command: [sh, -c, "rm -rf /cache/m2/installed && exec python -m steps.fix.fix"]
         env:
-          - name: TRACEPARENT
+          # Não TRACEPARENT: o Argo v4 injeta o dele no container depois deste e vence.
+          - name: LAB_TRACEPARENT
             value: "{{inputs.parameters.traceparent}}"
           # GitHub Packages exige token até para ler (workflows/maven-settings.yaml).
           - name: MAVEN_ARGS
-            value: -s /etc/maven/settings.xml
+            value: -s /etc/maven/settings.xml -Dmaven.repo.local=/cache/m2 -Daether.enhancedLocalRepository.split=true
           - name: GITHUB_PACKAGES_TOKEN
             valueFrom:
               secretKeyRef:
@@ -109,6 +121,8 @@ spec:
           - name: maven-settings
             mountPath: /etc/maven
             readOnly: true
+          - name: maven-cache
+            mountPath: /cache
     # Único passo com credencial de escrita: token curto de GitHub App (contents e pull requests só nos repositórios alvo).
     - name: publish
       inputs:
@@ -128,7 +142,7 @@ spec:
             value: n2-migration.v1
           - name: N2_MODEL
             value: fix-n2
-          - name: TRACEPARENT
+          - name: LAB_TRACEPARENT
             value: "{{inputs.parameters.traceparent}}"
         securityContext: *restricted
         volumeMounts: &mounts
@@ -149,7 +163,7 @@ spec:
               secretKeyRef:
                 name: slack-webhook
                 key: url
-          - name: TRACEPARENT
+          - name: LAB_TRACEPARENT
             value: "{{inputs.parameters.traceparent}}"
         securityContext: *restricted
         volumeMounts: *mounts
