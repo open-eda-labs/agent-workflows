@@ -1,0 +1,32 @@
+name: release
+
+# Tag feita por humano publica uma das duas imagens no GHCR da org: steps-v<versão> (Dockerfile, vuln fixer) ou
+# triage-v<versão> (Dockerfile.triage). Os templates em workflows/ fixam a tag; o digest sai no resumo.
+on:
+  push:
+    tags: ['steps-v*', 'triage-v*']
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: build e push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$GITHUB_REF_NAME" in
+            steps-v*) IMAGE="ghcr.io/open-eda-labs/agent-workflows-steps:${GITHUB_REF_NAME#steps-v}" FILE=Dockerfile ;;
+            triage-v*) IMAGE="ghcr.io/open-eda-labs/alert-triage-steps:${GITHUB_REF_NAME#triage-v}" FILE=Dockerfile.triage ;;
+          esac
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --file "$FILE" --tag "$IMAGE" .
+          docker push "$IMAGE"
+          echo "Publicada: \`$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")\`" >> "$GITHUB_STEP_SUMMARY"

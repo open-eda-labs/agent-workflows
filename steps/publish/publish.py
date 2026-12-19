@@ -58,29 +58,38 @@ def pr_body(repo, result):
     return "\n".join(lines)
 
 
+def service_line(line, artifact):
+    """Linha de contexto ou acréscimo do pom do serviço. Devolve o último <artifactId> visto no bloco; ValueError se declara versão de terceiro."""
+    if re.search(r"</?(dependency|parent)>", line):
+        artifact = None  # a versão pode vir antes do artifactId: não herda o do bloco anterior
+    if a := re.search(r"<artifactId>([^<]+)<", line):
+        artifact = a[1]
+    v = VERSION_TAG.search(line)
+    if v and line[0] == "+" and not (v[1] == "demo-lib.version" or (v[1] == "version" and (v[2].startswith("${") or artifact == PARENT))):
+        raise ValueError(f"{SERVICE}: versão de terceiro declarada no serviço: {line[1:].strip()}")
+    return artifact
+
+
+def check_patch(repo, text):
+    pom = artifact = None  # `artifact`: o último <artifactId> visto (contexto ou acréscimo) no hunk
+    for line in text.splitlines():
+        if m := re.match(r"diff --git a/(\S+) b/(\S+)", line):
+            if any(FORBIDDEN.match(f) for f in m.groups()):
+                raise ValueError(f"{repo}: patch toca {m[2]}")
+            pom, artifact = m[2].endswith("pom.xml"), None
+        elif line.startswith("@@"):
+            artifact = None
+        elif repo == SERVICE and pom and line[:1] in " +":
+            artifact = service_line(line, artifact)
+
+
 def check_patches(patches):
     """{repo: texto do patch}. Levanta ValueError se o diff passa de MAX_DIFF_LINES, se algum patch toca `.github/`, Dockerfile ou `*.sh`, ou se
     o patch do serviço declara versão de terceiro: só o <version> do parent e a property demo-lib.version podem mudar (regra de ouro, ADR-0005)."""
     if sum(len(t.splitlines()) for t in patches.values()) > MAX_DIFF_LINES:
         raise ValueError(f"diff maior que {MAX_DIFF_LINES} linhas")
     for repo, text in patches.items():
-        pom = artifact = None  # `artifact`: o último <artifactId> visto (contexto ou acréscimo) no hunk
-        for line in text.splitlines():
-            if m := re.match(r"diff --git a/(\S+) b/(\S+)", line):
-                if any(FORBIDDEN.match(f) for f in m.groups()):
-                    raise ValueError(f"{repo}: patch toca {m[2]}")
-                pom, artifact = m[2].endswith("pom.xml"), None
-            elif line.startswith("@@"):
-                artifact = None
-            elif repo == SERVICE and pom and line[:1] in " +":
-                if re.search(r"</?(dependency|parent)>", line):
-                    artifact = None  # a versão pode vir antes do artifactId: não herda o do bloco anterior
-                if a := re.search(r"<artifactId>([^<]+)<", line):
-                    artifact = a[1]
-                if (v := VERSION_TAG.search(line)) and line[0] == "+":
-                    ok = v[1] == "demo-lib.version" or (v[1] == "version" and (v[2].startswith("${") or artifact == PARENT))
-                    if not ok:
-                        raise ValueError(f"{repo}: versão de terceiro declarada no serviço: {line[1:].strip()}")
+        check_patch(repo, text)
 
 
 def existing(org, repo, branch, headers):
@@ -120,32 +129,50 @@ def open_pr(org, repo, sha, branch, patch, title, body, dry, repos):
     return json.loads(resp)["number"] if resp else None
 
 
-def main(in_dir="/work/fix", out="/work/publish", repos="/work/repos"):
-    in_dir, out, repos = pathlib.Path(in_dir), pathlib.Path(out), pathlib.Path(repos)
-    result = json.loads((in_dir / "result.json").read_text())
-    commits = json.loads((in_dir / "shas.json").read_text())
-    org, dry = result["org"], os.environ.get("DRY_RUN") == "1"
-    fixes, events = {}, []  # valida tudo antes de qualquer escrita
+def load_fixes(in_dir):
+    """({arquivo: (evento, bloco fix)}, eventos): valida tudo antes de qualquer escrita."""
+    fixes, events = {}, []
     for f in sorted((in_dir / "fixes").glob("*.json")):
         event = validate(json.loads((in_dir / "events" / f.name).read_text()), "alert-event")
         events.append(event)
         fixes[f.name] = (event, json.loads(f.read_text()))
         recommendation(event, "pr_opened", fixes[f.name][1], pr_number=1, patch_sha256="0" * 64)
     check_trace(events)
+    return fixes
+
+
+def load_patches(in_dir):
+    """{repo: bytes do patch} só dos repositórios com patch não vazio, na ordem de REPOS."""
     patches = {r: (in_dir / r / "patch.diff").read_bytes() for r in REPOS if (in_dir / r / "patch.diff").exists()}
     patches = {r: p for r, p in patches.items() if p}
     if not patches:
         die("sem patch: nada a publicar")
     check_patches({r: p.decode() for r, p in patches.items()})
+    return patches
+
+
+def pr_title(repo, result, n):
+    """Título do PR; `n` é o número de pacotes corrigidos (0 na rodada da lib, que só aponta para o parent novo)."""
+    v = result["versions"]
+    if repo == SERVICE:
+        return f"fix(deps): demo-parent {v[PARENT]} e demo-lib {v[LIB]}"
+    return f"fix(deps): {n} pacotes para a última release ({repo})" if n else f"fix(deps): demo-lib no demo-parent {v[PARENT]}"
+
+
+def main(in_dir="/work/fix", out="/work/publish", repos="/work/repos"):
+    in_dir, out, repos = pathlib.Path(in_dir), pathlib.Path(out), pathlib.Path(repos)
+    result = json.loads((in_dir / "result.json").read_text())
+    commits = json.loads((in_dir / "shas.json").read_text())
+    org, dry = result["org"], os.environ.get("DRY_RUN") == "1"
+    fixes = load_fixes(in_dir)
+    patches = load_patches(in_dir)
     shas = {r: hashlib.sha256(p).hexdigest() for r, p in patches.items()}
     lead = next(iter(patches))  # o primeiro de REPOS: o parent, ou, na rodada de release, a lib ou o serviço
     branch = f"vuln-fix/{shas[lead][:12]}"
     n = sum(p["status"] == "corrigido" for p in result["packages"])
     prs = []
     for repo in patches:
-        title = f"fix(deps): demo-parent {result['versions'][PARENT]} e demo-lib {result['versions'][LIB]}" if repo == SERVICE else \
-            f"fix(deps): {n} pacotes para a última release ({repo})" if n else f"fix(deps): demo-lib no demo-parent {result['versions'][PARENT]}"
-        number = open_pr(org, repo, commits[repo], branch, patches[repo], title, pr_body(repo, result), dry, repos)
+        number = open_pr(org, repo, commits[repo], branch, patches[repo], pr_title(repo, result, n), pr_body(repo, result), dry, repos)
         prs.append({"repository": f"{org}/{repo}", "number": number or len(prs) + 1, **({"dry_run": True} if dry else {})})  # sem rede, número fictício
     out.mkdir(parents=True, exist_ok=True)
     (out / "recommendations").mkdir(exist_ok=True)

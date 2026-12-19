@@ -1,5 +1,6 @@
 # Conta do executor do Argo (wait container) dos dois workflows. Os pods principais seguem com automountServiceAccountToken: false.
-# Aplicar no namespace do laboratório; o Role dá só o que o executor precisa para gravar o resultado do passo.
+# Aplicar no namespace onde os Workflows nascem (o `argo`, onde o intake-adapter submete o alert-triage); lá também precisam existir os Secrets `slack-webhook`, `alert-triage-minio` e, se o modelo pedir chave, `alert-triage-model`.
+# o Role dá só o que o executor precisa para gravar o resultado do passo.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

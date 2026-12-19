@@ -1,0 +1,8 @@
+# Evidência sintética do laboratório (D0): nenhum dado real. Formato: {coletor: {query_id: texto}}.
+prometheus:
+  metric-baseline-comparison: "valor 22% acima da média das últimas 4 semanas, dentro do desvio sazonal"
+  upstream-request-rate: "tráfego de entrada 3% acima do normal"
+loki:
+  metric-registration-logs: "sem mudanças de registro de métricas"
+deploys:
+  recent-deploys: "nenhum deploy nas últimas 24 h"
