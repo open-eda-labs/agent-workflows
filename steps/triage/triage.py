@@ -41,10 +41,12 @@ def decide(event, collected, client, model, no_think, response_format):
     """(recommendation, hash do contexto enviado ou None se o modelo não foi chamado)."""
     if "failure" in collected:
         return collector_failed(event, model), None
-    prompt = load_default_prompt()
+    prompt, registry = load_default_prompt(), QueryRegistry.load_default()
     evidence = [Evidence(**e) for e in collected["evidence"]]
-    context = digest(build_messages(event, evidence, prompt, no_think))
-    result = triage(event, evidence, client, QueryRegistry.load_default(), prompt, model=model, no_think=no_think, response_format=response_format)
+    # As mesmas causas que `triage()` manda: o hash é do contexto que o modelo recebe.
+    causes = registry.causes_for(event["data"]["rule_id"], evidence)
+    context = digest(build_messages(event, evidence, prompt, no_think, causes))
+    result = triage(event, evidence, client, registry, prompt, model=model, no_think=no_think, response_format=response_format)
     return result.recommendation, context
 
 

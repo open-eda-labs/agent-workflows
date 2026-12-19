@@ -88,7 +88,7 @@ spec:
             mountPath: /tmp
           - name: work
             mountPath: /work
-    # Sem rede e sem segredo: coletor de fixtures (ADR-0013).
+    # Sem segredo. Sem PROMETHEUS_URL, LOKI_URL e JAEGER_URL, só fixtures (ADR-0013); com elas, o coletor real (agentes.md).
     - name: collect
       container:
         image: ghcr.io/open-eda-labs/alert-triage-steps:0.1.0

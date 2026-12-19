@@ -1,0 +1,6 @@
+# Evidência sintética do laboratório (D0): nenhum dado real. Formato: {coletor: {query_id: texto}}.
+prometheus:
+  recon-violations-by-rule: "rule=projection_matches_ledger: 3; outras regras: 0"
+  recon-errors-by-rule: "nenhuma consulta falhou na última conferência"
+loki:
+  unapplied-return-logs: "nenhuma devolução para a conta transitória em 15 min"
