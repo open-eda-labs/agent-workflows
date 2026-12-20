@@ -14,11 +14,11 @@ from steps.scan.scan import event_name, events
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 NOW = datetime(2026, 11, 15, tzinfo=timezone.utc)
 OSV = json.loads((FIXTURES / "osv-scanner.json").read_text())  # saída real do osv-scanner 2.7.1 sobre o demo-service
-BY_ID = {e["id"]: e for e in events(OSV, "open-eda-labs/demo-service", "/work/repo", NOW)}
+BY_ID = {e["id"]: e for e in events(OSV, "open-eda-labs/pay-query-ms", "/work/repo", NOW)}
 
 
 def ev(advisory, package):
-    return BY_ID[f"{advisory}:open-eda-labs/demo-service:{package}"]
+    return BY_ID[f"{advisory}:open-eda-labs/pay-query-ms:{package}"]
 
 
 def test_one_event_per_advisory_and_package_all_valid():
@@ -34,14 +34,14 @@ def test_event_fields():
     assert e["data"] == {
         "advisory_id": "GHSA-599f-7c49-w659",
         "aliases": ["CVE-2022-42889"],
-        "repository": "open-eda-labs/demo-service",
+        "repository": "open-eda-labs/pay-query-ms",
         "ecosystem": "Maven",
         "package": "org.apache.commons:commons-text",
         "installed_version": "1.9",
         "severity": "critical",
         "manifest_path": "pom.xml",
     }
-    assert e["subject"] == "demo-service"
+    assert e["subject"] == "pay-query-ms"
 
 
 def test_event_has_no_fixed_version_and_one_trace_per_round():
@@ -49,7 +49,7 @@ def test_event_has_no_fixed_version_and_one_trace_per_round():
     assert not any("fixed_version" in e["data"] for e in BY_ID.values())
     assert len({e["traceparent"] for e in BY_ID.values()}) == 1
     tp = "00-" + "ab" * 16 + "-" + "cd" * 8 + "-01"
-    assert {e["traceparent"] for e in events(OSV, "open-eda-labs/demo-service", "/work/repo", NOW, tp)} == {tp}
+    assert {e["traceparent"] for e in events(OSV, "open-eda-labs/pay-query-ms", "/work/repo", NOW, tp)} == {tp}
 
 
 def test_manifest_path_with_symlink_root(tmp_path):
@@ -63,7 +63,7 @@ def test_manifest_path_with_symlink_root(tmp_path):
 def test_names_are_deterministic_and_unique():
     names = [event_name(e) for e in BY_ID.values()]
     assert len(set(names)) == len(names)
-    assert names == [event_name(e) for e in events(OSV, "open-eda-labs/demo-service", "/work/repo", NOW)]
+    assert names == [event_name(e) for e in events(OSV, "open-eda-labs/pay-query-ms", "/work/repo", NOW)]
 
 
 def test_advisory_without_cve_or_ghsa_is_skipped():
@@ -117,7 +117,7 @@ def fake_run(calls, osv_rc=1, osv_stderr="", mvn_rc=0, clone_rc=0, rev_rc=0):
 
 @pytest.fixture
 def run_scan(tmp_path, monkeypatch):
-    monkeypatch.setenv("REPOSITORY", "acme/demo-service")
+    monkeypatch.setenv("REPOSITORY", "acme/pay-query-ms")
     monkeypatch.delenv("LAB_TRACEPARENT", raising=False)
     calls = []
     def go(**kw):
@@ -131,15 +131,15 @@ def test_main_clones_builds_scans_and_writes_the_round(tmp_path, run_scan):
     calls = run_scan()
     work = tmp_path / "work"
     clones = [a for a, _ in calls if a[:2] == ["git", "clone"]]
-    assert [a[-2] for a in clones] == [f"https://github.com/acme/{n}.git" for n in ("demo-parent", "demo-lib", "demo-service")]
-    assert all(a[:5] == ["git", "clone", "-q", "--depth", "1"] for a in clones) and [a[-1] for a in clones] == [str(work.resolve() / "repos" / n) for n in ("demo-parent", "demo-lib", "demo-service")]
+    assert [a[-2] for a in clones] == [f"https://github.com/acme/{n}.git" for n in ("demo-parent", "demo-lib", "pay-query-ms")]
+    assert all(a[:5] == ["git", "clone", "-q", "--depth", "1"] for a in clones) and [a[-1] for a in clones] == [str(work.resolve() / "repos" / n) for n in ("demo-parent", "demo-lib", "pay-query-ms")]
     mvns = [(a, kw["cwd"].name) for a, kw in calls if a[0] == "mvn"]
-    assert mvns == [(["mvn", "-B", "-ntp", "-q", g, "-DskipTests"], n) for n, g in (("demo-parent", "install"), ("demo-lib", "install"), ("demo-service", "package"))]
+    assert mvns == [(["mvn", "-B", "-ntp", "-q", g, "-DskipTests"], n) for n, g in (("demo-parent", "install"), ("demo-lib", "install"), ("pay-query-ms", "package"))]
     osv_call = next((a, kw) for a, kw in calls if a[0] == "osv-scanner")
-    assert osv_call[1]["cwd"] == work.resolve() / "repos" / "demo-service"
-    assert json.loads((work / "shas.json").read_text()) == {n: f"sha-{n}" for n in ("demo-parent", "demo-lib", "demo-service")}
+    assert osv_call[1]["cwd"] == work.resolve() / "repos" / "pay-query-ms"
+    assert json.loads((work / "shas.json").read_text()) == {n: f"sha-{n}" for n in ("demo-parent", "demo-lib", "pay-query-ms")}
     assert re.fullmatch(r"00-[0-9a-f]{32}-[0-9a-f]{16}-01", (work / "traceparent").read_text())
-    assert json.loads((work / "osv-scanner.json").read_text()) == osv_for(work.resolve() / "repos" / "demo-service")
+    assert json.loads((work / "osv-scanner.json").read_text()) == osv_for(work.resolve() / "repos" / "pay-query-ms")
     written = {p.name: json.loads(p.read_text()) for p in (work / "events").glob("*.json")}
     assert len(written) == len(BY_ID) and all(e["traceparent"] == (work / "traceparent").read_text() for e in written.values())
     assert all(name == f"{event_name(e)}.json" for name, e in written.items()) and all(e["data"]["manifest_path"] == "target/bom.json" for e in written.values())
@@ -156,7 +156,7 @@ def test_main_traceparent_comes_from_env_and_stale_events_are_dropped(tmp_path, 
 
 
 def test_main_does_not_clone_what_is_already_in_the_volume(tmp_path, run_scan):
-    for n in ("demo-parent", "demo-lib", "demo-service"):
+    for n in ("demo-parent", "demo-lib", "pay-query-ms"):
         (tmp_path / "work" / "repos" / n / ".git").mkdir(parents=True)
     calls = run_scan()
     assert not [a for a, _ in calls if a[:2] == ["git", "clone"]]
