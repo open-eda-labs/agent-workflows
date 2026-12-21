@@ -1,9 +1,9 @@
-"""Passo scan (sem modelo): OSV-Scanner sobre o SBOM do demo-service → um evento por (advisory, pacote) em /work/events/.
+"""Passo scan (sem modelo): OSV-Scanner sobre o SBOM do pay-query-ms → um evento por (advisory, pacote) em /work/events/.
 
 O parent e a lib vêm de outros repositórios (GitHub Packages exige credencial), então o scan não lê o pom.xml:
 instala parent e lib no ~/.m2 a partir dos clones e escaneia o `target/bom.json` que o Maven gera com a árvore resolvida.
 Uso: REPOSITORY=owner/nome python -m steps.scan.scan [/work]
-Tudo no volume de trabalho do Workflow: clona (raso) demo-parent, demo-lib e demo-service em /work/repos, se ainda não estiverem lá, e grava
+Tudo no volume de trabalho do Workflow: clona (raso) demo-parent, demo-lib e pay-query-ms em /work/repos, se ainda não estiverem lá, e grava
 /work/shas.json (o commit de cada um: fix e publish trabalham nesses SHAs), /work/traceparent (um por rodada), /work/events/<hash do id>.json
 (o fix lê essa pasta) e /work/osv-scanner.json.
 """
@@ -82,7 +82,9 @@ def event_name(event):
     return hashlib.sha256(event["id"].encode()).hexdigest()[:12]
 
 
-BUILDS = (("demo-parent", "install"), ("demo-lib", "install"), ("demo-service", "package"))
+# shortcut: topologia fixa do app de demonstração (REPOS, demo-lib.version); tirar da convenção do pom quando houver um segundo app
+PARENT, LIB, SERVICE = REPOS = ("demo-parent", "demo-lib", "pay-query-ms")
+BUILDS = ((PARENT, "install"), (LIB, "install"), (SERVICE, "package"))
 
 
 def prepare(work, org, name, goal):
@@ -101,7 +103,7 @@ def main(work="/work"):
     repository = os.environ["REPOSITORY"]
     work = pathlib.Path(work).resolve()
     shas = {name: prepare(work, repository.split("/")[0], name, goal) for name, goal in BUILDS}
-    repo = work / "repos" / "demo-service"
+    repo = work / "repos" / SERVICE
     osv = scan(repo)
     tp = traceparent()
     shutil.rmtree(work / "events", ignore_errors=True)  # retentativa do passo: nada de evento da tentativa anterior

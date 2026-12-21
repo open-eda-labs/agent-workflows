@@ -11,7 +11,7 @@ from steps.common import check_trace, recommendation, validate
 from steps.scan.scan import events
 
 OSV = json.loads((pathlib.Path(__file__).parent / "fixtures" / "osv-scanner.json").read_text())
-EVENT = next(e for e in events(OSV, "open-eda-labs/demo-service", "/work/repo", datetime(2026, 11, 15, tzinfo=timezone.utc))
+EVENT = next(e for e in events(OSV, "open-eda-labs/pay-query-ms", "/work/repo", datetime(2026, 11, 15, tzinfo=timezone.utc))
              if e["data"]["advisory_id"] == "GHSA-jfh8-c2jp-5v3q")
 EV = [{"collector": "osv-scanner", "query_id": "rescan", "value": "GHSA-jfh8-c2jp-5v3q ausente; 7 outros advisories no pacote"}]
 

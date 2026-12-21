@@ -5,7 +5,7 @@ Rodada de release (sem estado): lê as tags `vX.Y.Z` de demo-parent e demo-lib n
 o que o pom do serviço referencia (`<parent>` e `demo-lib.version`). Há release nova: a rodada só sobe o serviço para elas (a lib antes, se o seu
 `<parent>` está atrás do parent), com o mesmo laço e o mesmo gancho N2, e só então grava patch do serviço; sem gancho, ou se o gancho não resolve, o
 serviço não tem patch. O Maven resolve parent e lib (settings.xml do GitHub Packages no cluster); este código não sabe de onde vêm.
-Entrada: /work/events/*.json, /work/shas.json e /work/repos/{demo-parent,demo-lib,demo-service} (clones do scan, levados ao SHA de shas.json).
+Entrada: /work/events/*.json, /work/shas.json e /work/repos/{demo-parent,demo-lib,pay-query-ms} (clones do scan, levados ao SHA de shas.json).
 O alvo de cada pacote é a última release no Maven Central (versions-maven-plugin; pré-release fora). O fix nasce no parent
 (versões) e na lib; o serviço só sobe parent e lib. "Corrigido" = build verde + testes verdes + re-scan sem os advisories.
 Cada unidade de subida é provada sozinha (parent → lib → service; PROVAS em paralelo, cada uma com seu installed/ no repositório local); as que passam são combinadas, e uma combinação vermelha é
@@ -32,10 +32,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from steps.common import EVIDENCE, check_trace, die, recommendation, ref
-from steps.scan.scan import event_name, scan
+from steps.scan.scan import LIB, PARENT, REPOS, SERVICE, event_name, scan
 
-# shortcut: topologia fixa do app de demonstração (REPOS, demo-lib.version); tirar da convenção do pom quando houver um segundo app
-PARENT, LIB, SERVICE = REPOS = ("demo-parent", "demo-lib", "demo-service")
 REMOTE = os.environ.get("REMOTE_BASE", "https://github.com/open-eda-labs")  # repositórios públicos: ls-remote sem token
 PLUGIN = "org.codehaus.mojo:versions-maven-plugin:2.19.1"
 # Pré-release (alpha, beta, rc, milestone...) não é versão publicada (ADR-0005). maven.version.ignore é regex de correspondência total.
@@ -377,7 +375,7 @@ def event_doc(e, row, patched):
         ev = [ref("maven", "build-test", f"{row['kind']} falhou em {row['repo']}")]
         return "recommendations", recommendation(e, "failed", {"ci_status": "failed", "rescan": "not_run", "evidence": ev}, REASON[row["kind"]])
     if not {d["advisory_id"], *d.get("aliases", [])} & set(row["restam"]):
-        ev = [ref("maven", "build-test", "build e testes verdes em demo-lib e demo-service"), ref(EVIDENCE, "rescan", f"{d['advisory_id']} ausente do re-scan")]
+        ev = [ref("maven", "build-test", f"build e testes verdes em {LIB} e {SERVICE}"), ref(EVIDENCE, "rescan", f"{d['advisory_id']} ausente do re-scan")]
         return "fixes", {**to, **level, "ci_status": "pending", "rescan": "clean", "evidence": ev}
     ev = [ref(EVIDENCE, "rescan", "advisory ainda presente no re-scan final")]
     return "recommendations", recommendation(e, "no_change", {**to, **level, "ci_status": "passed", "rescan": "still_vulnerable", "evidence": ev})

@@ -13,7 +13,7 @@ from steps.publish import publish
 from steps.scan.scan import event_name, events
 
 OSV = json.loads((pathlib.Path(__file__).parent / "fixtures" / "osv-scanner.json").read_text())
-EVENT = next(e for e in events(OSV, "open-eda-labs/demo-service", "/work/repo", datetime(2026, 11, 15, tzinfo=timezone.utc))
+EVENT = next(e for e in events(OSV, "open-eda-labs/pay-query-ms", "/work/repo", datetime(2026, 11, 15, tzinfo=timezone.utc))
              if e["data"]["advisory_id"] == "GHSA-599f-7c49-w659")
 FIX = {"to_version": "1.10.0", "ci_status": "pending", "rescan": "clean",
        "evidence": [{"collector": "osv-scanner", "query_id": "rescan", "value": "GHSA-599f-7c49-w659 ausente do re-scan"}]}
@@ -23,7 +23,7 @@ RESULT = {
         {"package": "org.apache.commons:commons-text", "from": "1.9", "to": "1.10.0", "status": "corrigido", "restam": []},
         {"package": "com.h2database:h2", "from": "1.4.200", "to": "2.4.0", "status": "sem_correcao", "restam": ["GHSA-1", "CVE-1", "GHSA-2", "CVE-2"]},
         {"package": "org.yaml:snakeyaml", "from": "1.33", "status": "voltou", "repo": "demo-lib", "kind": "tests", "detail": "segredo do log"},
-        {"package": "org.json:json", "from": "20220320", "status": "voltou", "repo": "demo-service", "kind": "build", "detail": "x"},
+        {"package": "org.json:json", "from": "20220320", "status": "voltou", "repo": "pay-query-ms", "kind": "build", "detail": "x"},
     ],
 }
 
@@ -50,7 +50,7 @@ def world(tmp_path, monkeypatch):
         sh("clone", "--bare", str(seed), str(bare), cwd=tmp_path)
         (seed / "pom.xml").write_text("<v>1.0.1</v>\n")
         (in_dir / repo).mkdir(parents=True)
-        (in_dir / repo / "patch.diff").write_text("" if repo == "demo-service" else subprocess.run(["git", "diff", "--no-color"], cwd=seed, capture_output=True, text=True, check=True).stdout)
+        (in_dir / repo / "patch.diff").write_text("" if repo == "pay-query-ms" else subprocess.run(["git", "diff", "--no-color"], cwd=seed, capture_output=True, text=True, check=True).stdout)
         sh("checkout", "pom.xml", cwd=seed)
         (seed / "outro.txt").write_text("main avançou depois do scan\n")  # o PR tem de sair do SHA do scan, não deste commit
         sh("add", ".", cwd=seed)
@@ -117,15 +117,15 @@ def test_service_pr_opens_by_itself_when_the_round_has_a_service_patch(world, tm
     publish.main(world, tmp_path / "out", tmp_path / "repos")
     assert [u.split("/")[-2] for u, _ in posts] == ["demo-parent", "demo-lib"]  # rodada de fix: o serviço não tem patch, não há PR dele
     posts.clear()
-    (world / "demo-service" / "patch.diff").write_text(SVC_PATCH)
+    (world / "pay-query-ms" / "patch.diff").write_text(SVC_PATCH)
     publish.main(world, tmp_path / "out", tmp_path / "repos")
-    assert [u.split("/")[-2] for u, _ in posts] == ["demo-parent", "demo-lib", "demo-service"]
+    assert [u.split("/")[-2] for u, _ in posts] == ["demo-parent", "demo-lib", "pay-query-ms"]
     assert posts[2][1]["title"] == "fix(deps): demo-parent 1.0.1 e demo-lib 1.0.1"
     posts.clear()
     for r in ("demo-parent", "demo-lib"):  # rodada de release: só o serviço; o branch e o pr_opened vêm dele
         (world / r / "patch.diff").write_text("")
     publish.main(world, tmp_path / "out", tmp_path / "repos")
-    assert [u.split("/")[-2] for u, _ in posts] == ["demo-service"]
+    assert [u.split("/")[-2] for u, _ in posts] == ["pay-query-ms"]
     assert posts[0][1]["head"] == "vuln-fix/" + hashlib.sha256(SVC_PATCH.encode()).hexdigest()[:12]
     rec = json.loads((tmp_path / "out" / "recommendations" / f"{event_name(EVENT)}.json").read_text())
     assert rec["fix"]["pr_number"] == 1 and rec["fix"]["patch_sha256"] == hashlib.sha256(SVC_PATCH.encode()).hexdigest()
@@ -153,16 +153,16 @@ def test_pr_body_lists_fixed_and_not_fixed_with_reason():
     assert "Nova versão: 1.0.1" in body and "Corrigidos (1):" in body and "- org.apache.commons:commons-text: 1.9 para 1.10.0" in body
     assert "com.h2database:h2: 1.4.200 para 2.4.0; restam 4 advisories" in body
     assert "org.yaml:snakeyaml: 1.33 ficou; testes falharam em demo-lib" in body
-    assert "org.json:json: 20220320 ficou; build falhou em demo-service" in body
+    assert "org.json:json: 20220320 ficou; build falhou em pay-query-ms" in body
     assert "segredo do log" not in body and "Advisories restantes no re-scan final: 4" in body and "merge e a tag de release são humanos" in body
-    assert "regra de ouro" in body and "Sobe o parent para 1.0.1 e a demo-lib para 1.0.1" in publish.pr_body("demo-service", RESULT)
+    assert "regra de ouro" in body and "Sobe o parent para 1.0.1 e a demo-lib para 1.0.1" in publish.pr_body("pay-query-ms", RESULT)
 
 
 def test_real_run_pushes_branch_never_merges_and_writes_pr_opened(world, tmp_path, monkeypatch):
     posts = capture(monkeypatch, number=True)
     publish.main(world, tmp_path / "out", tmp_path / "repos")
     br = branch_of(world)
-    assert br in heads(tmp_path, "demo-parent") and br in heads(tmp_path, "demo-lib") and heads(tmp_path, "demo-service") == ""
+    assert br in heads(tmp_path, "demo-parent") and br in heads(tmp_path, "demo-lib") and heads(tmp_path, "pay-query-ms") == ""
     bare = tmp_path / "open-eda-labs" / "demo-parent.git"
     git = lambda *a: subprocess.run(["git", *a], cwd=bare, capture_output=True, text=True, check=True).stdout.strip()
     assert git("rev-parse", f"{br}~1") == json.loads((world / "shas.json").read_text())["demo-parent"] != git("rev-parse", "main")  # sobre o SHA do scan, não sobre main
@@ -192,7 +192,7 @@ PARENT_BLOCK = " <parent>\n   <groupId>labs.demo</groupId>\n   <artifactId>demo-
 
 
 def svc(body):
-    return {"demo-service": SVC_HEAD + body}
+    return {"pay-query-ms": SVC_HEAD + body}
 
 
 def test_check_patches_accepts_parent_version_and_lib_property():
@@ -307,7 +307,7 @@ def test_dry_run_leaves_no_workdir_behind_and_rerun_over_existing_out_works(worl
 def test_pr_title_by_round_kind():
     versions = {"demo-parent": "1.2.3", "demo-lib": "4.5.6"}
     result = {"versions": versions}
-    assert publish.pr_title("demo-service", result, 3) == "fix(deps): demo-parent 1.2.3 e demo-lib 4.5.6"
+    assert publish.pr_title("pay-query-ms", result, 3) == "fix(deps): demo-parent 1.2.3 e demo-lib 4.5.6"
     assert publish.pr_title("demo-parent", result, 3) == "fix(deps): 3 pacotes para a última release (demo-parent)"
     assert publish.pr_title("demo-lib", result, 3) == "fix(deps): 3 pacotes para a última release (demo-lib)"
     assert publish.pr_title("demo-lib", result, 0) == "fix(deps): demo-lib no demo-parent 1.2.3"
@@ -323,7 +323,7 @@ def test_title_counts_only_fixed_packages_in_the_pr(world, tmp_path, monkeypatch
 def test_check_patches_service_errors_name_the_repo_and_the_added_line():
     with pytest.raises(ValueError) as e:
         publish.check_patches(svc(" <artifactId>commons-text</artifactId>\n+   <version>1.15.0</version>  \n"))
-    assert str(e.value) == "demo-service: versão de terceiro declarada no serviço: <version>1.15.0</version>"
+    assert str(e.value) == "pay-query-ms: versão de terceiro declarada no serviço: <version>1.15.0</version>"
 
 
 def test_check_patches_only_judges_added_lines_of_the_service_pom():
@@ -332,5 +332,5 @@ def test_check_patches_only_judges_added_lines_of_the_service_pom():
     with pytest.raises(ValueError, match="versão de terceiro"):  # o artifactId removido não vale como contexto do parent
         publish.check_patches(svc("-<artifactId>demo-parent</artifactId>\n+<version>1.0</version>\n"))
     publish.check_patches({"demo-lib": SVC_HEAD + "+<version>1.15.0</version>\n"})  # a lib (e o parent) declaram versões à vontade
-    publish.check_patches({"demo-service": "diff --git a/src/x.xml b/src/x.xml\n@@ -1 +1 @@\n+<version>1.15.0</version>\n"})  # só o pom.xml do serviço
-    publish.check_patches({"demo-service": SVC_HEAD + "\\ No newline at end of file\n"})
+    publish.check_patches({"pay-query-ms": "diff --git a/src/x.xml b/src/x.xml\n@@ -1 +1 @@\n+<version>1.15.0</version>\n"})  # só o pom.xml do serviço
+    publish.check_patches({"pay-query-ms": SVC_HEAD + "\\ No newline at end of file\n"})

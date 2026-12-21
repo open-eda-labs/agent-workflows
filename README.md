@@ -59,8 +59,8 @@ Precisa de `git`, JDK 21, Maven, `osv-scanner` 2.7.1 e rede para Maven Central e
 ```sh
 PY=~/.venvs/agent-workflows/bin/python
 W=$(mktemp -d) && mkdir "$W/repos"
-cp -a "$PARENT" "$W/repos/demo-parent" && cp -a "$LIB" "$W/repos/demo-lib" && cp -a "$SERVICE" "$W/repos/demo-service"
-export REPOSITORY=open-eda-labs/demo-service
+cp -a "$PARENT" "$W/repos/demo-parent" && cp -a "$LIB" "$W/repos/demo-lib" && cp -a "$SERVICE" "$W/repos/pay-query-ms"
+export REPOSITORY=open-eda-labs/pay-query-ms
 $PY -m steps.scan.scan "$W"                                                  # sem clone: os repositórios já estão em $W/repos
 export LAB_TRACEPARENT=$(cat "$W/traceparent")
 $PY -m steps.fix.fix "$W" "$W/fix"                                           # dezenas de minutos; imprime `ready` ou `done`

@@ -14,7 +14,7 @@ from steps.fix import fix
 from steps.scan.scan import events
 
 OSV = json.loads((pathlib.Path(__file__).parent / "fixtures" / "osv-scanner.json").read_text())
-EVENTS = events(OSV, "open-eda-labs/demo-service", "/work/repo", datetime(2026, 11, 15, tzinfo=timezone.utc))
+EVENTS = events(OSV, "open-eda-labs/pay-query-ms", "/work/repo", datetime(2026, 11, 15, tzinfo=timezone.utc))
 PARENT_POM = """<project>
   <artifactId>demo-parent</artifactId>
   <version>1.0.0</version>
@@ -50,7 +50,7 @@ pytestmark = pytest.mark.usefixtures("strict_rmtree")  # vale para todos os test
 def ev(package, version, advisory="GHSA-599f-7c49-w659"):
     e = json.loads(json.dumps(EVENTS[0]))
     e["data"].update(package=package, installed_version=version, advisory_id=advisory)
-    e["id"] = f"{advisory}:open-eda-labs/demo-service:{package}"
+    e["id"] = f"{advisory}:open-eda-labs/pay-query-ms:{package}"
     return e
 
 
@@ -173,7 +173,7 @@ def fake_trial(tmp_path, red, together=(), residual=(), needs=None):
         if lacking:
             return {"ok": False, "repo": "demo-lib", "kind": "tests", "log": f"[ERROR] NoClassDefFound em {lacking}", "dir": None}
         if set(together) <= keys and together:
-            return {"ok": False, "repo": "demo-service", "kind": "build", "log": "[ERROR] cannot find symbol", "dir": None}
+            return {"ok": False, "repo": "pay-query-ms", "kind": "build", "log": "[ERROR] cannot find symbol", "dir": None}
         d = mk(us)
         pk = [p for u in us for p in u["packages"]]
         osv = {"results": [{"packages": [{"package": {"name": p}, "vulnerabilities": [{"id": e["data"]["advisory_id"]} for e in EVENTS if e["data"]["package"] == p] if p in residual else []} for p in pk]}]}
@@ -228,7 +228,7 @@ def test_loop_bisects_combination_failure(world, tmp_path, monkeypatch):
     s = status(result)
     assert [v[0] for k, v in s.items() if k in ("commons-text", "json-smart")].count("voltou") == 1
     back = next(v for v in s.values() if v[0] == "voltou")
-    assert back[1:] == ("demo-service", "build")
+    assert back[1:] == ("pay-query-ms", "build")
     assert all(v[0] == "corrigido" for v in s.values() if v[0] != "voltou")
 
 
@@ -334,7 +334,7 @@ def poms(tmp_path, svc=("1.0.0", "1.0.0"), lib_parent="1.0.1"):
     block = lambda v: f"<parent>\n<groupId>labs.demo</groupId>\n<artifactId>demo-parent</artifactId>\n<version>{v}</version>\n</parent>\n"
     for r, text in {"demo-parent": "<artifactId>demo-parent</artifactId>\n<version>1.0.1</version>\n",
                     "demo-lib": block(lib_parent) + "<artifactId>demo-lib</artifactId>\n<version>1.0.1</version>\n",
-                    "demo-service": block(svc[0]) + f"<artifactId>demo-service</artifactId>\n<version>0.1.0</version>\n<properties><demo-lib.version>{svc[1]}</demo-lib.version></properties>\n"}.items():
+                    "pay-query-ms": block(svc[0]) + f"<artifactId>pay-query-ms</artifactId>\n<version>0.1.0</version>\n<properties><demo-lib.version>{svc[1]}</demo-lib.version></properties>\n"}.items():
         (tmp_path / r).mkdir()
         (tmp_path / r / "pom.xml").write_text(text)
     return {r: tmp_path / r for r in fix.REPOS}
@@ -342,13 +342,13 @@ def poms(tmp_path, svc=("1.0.0", "1.0.0"), lib_parent="1.0.1"):
 
 def test_release_plan_service_follows_new_tags(tmp_path):
     edits, v = fix.release_plan(poms(tmp_path), ("1.0.1", "1.0.1"))
-    assert edits == {"demo-service": [("update-parent", "-DparentVersion=[1.0.1]"), ("set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1")]}
+    assert edits == {"pay-query-ms": [("update-parent", "-DparentVersion=[1.0.1]"), ("set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1")]}
     assert v == {"demo-parent": "1.0.1", "demo-lib": "1.0.1"}
 
 
 def test_release_plan_only_what_is_newer(tmp_path):
     edits, v = fix.release_plan(poms(tmp_path, svc=("1.0.1", "1.0.0")), ("1.0.1", "1.0.1"))
-    assert edits == {"demo-service": [("set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1")]} and v["demo-parent"] == "1.0.1"
+    assert edits == {"pay-query-ms": [("set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1")]} and v["demo-parent"] == "1.0.1"
 
 
 @pytest.mark.parametrize("tags", [("1.0.0", "1.0.0"), (None, None), ("0.9.0", "1.0.0")])
@@ -358,13 +358,13 @@ def test_release_plan_nothing_new(tmp_path, tags):  # igual, sem tag ou tag mais
 
 def test_release_plan_lib_behind_parent_goes_first(tmp_path):
     edits, v = fix.release_plan(poms(tmp_path, lib_parent="1.0.0"), ("1.0.1", "1.0.1"))
-    assert list(edits) == ["demo-lib", "demo-service"] and edits["demo-service"] == []
+    assert list(edits) == ["demo-lib", "pay-query-ms"] and edits["pay-query-ms"] == []
     assert edits["demo-lib"] == [("update-parent", "-DparentVersion=[1.0.1]"), ("set", "-DnewVersion=1.0.2")] and v == {"demo-parent": "1.0.1", "demo-lib": "1.0.2"}
 
 
 def test_release_plan_lib_already_on_parent_tag_does_not_block_service(tmp_path):
     edits, _ = fix.release_plan(poms(tmp_path), ("1.0.1", "1.0.1"))
-    assert list(edits) == ["demo-service"]
+    assert list(edits) == ["pay-query-ms"]
 
 
 def test_release_reads_remote_tags_from_local_remote(tmp_path, monkeypatch):
@@ -379,7 +379,7 @@ def test_release_reads_remote_tags_from_local_remote(tmp_path, monkeypatch):
         fix.release("inexistente")
 
 
-SERVICE_ROUND = ({"demo-service": [("update-parent", "-DparentVersion=[1.0.1]")]}, {"demo-parent": "1.0.1", "demo-lib": "1.0.1"})
+SERVICE_ROUND = ({"pay-query-ms": [("update-parent", "-DparentVersion=[1.0.1]")]}, {"demo-parent": "1.0.1", "demo-lib": "1.0.1"})
 
 
 def test_service_round_green_writes_only_service_patch(world, tmp_path, monkeypatch, capsys):
@@ -406,7 +406,7 @@ def test_service_round_n2_hook_patch_makes_it_green(world, tmp_path, monkeypatch
 
 
 def test_lib_round_has_lib_patch_and_no_recommendations(world, tmp_path, monkeypatch, capsys):
-    plan = ({"demo-lib": [("update-parent", "-DparentVersion=[1.0.1]")], "demo-service": []}, {"demo-parent": "1.0.1", "demo-lib": "1.0.2"})
+    plan = ({"demo-lib": [("update-parent", "-DparentVersion=[1.0.1]")], "pay-query-ms": []}, {"demo-parent": "1.0.1", "demo-lib": "1.0.2"})
     out, result = run_main(world, tmp_path, monkeypatch, plan=plan, red=set())
     assert capsys.readouterr().out.strip() == "ready" and result["packages"] == [] and not list((out / "fixes").glob("*.json")) and not list((out / "recommendations").glob("*.json"))
     assert (out / fix.LIB / "patch.diff").read_text().startswith("diff --git")
@@ -509,7 +509,7 @@ def test_release_plan_returns_the_exact_versions_the_pr_cites(tmp_path):
     assert v == {"demo-parent": "1.0.1", "demo-lib": "1.0.1"}
     (tmp_path / "b").mkdir()
     edits, v = fix.release_plan(poms(tmp_path / "b", svc=("1.0.0", "1.0.0")), ("1.0.0", "1.0.1"))
-    assert edits == {"demo-service": [("set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1")]} and v == {"demo-parent": "1.0.0", "demo-lib": "1.0.1"}
+    assert edits == {"pay-query-ms": [("set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1")]} and v == {"demo-parent": "1.0.0", "demo-lib": "1.0.1"}
     (tmp_path / "c").mkdir()
     edits, v = fix.release_plan(poms(tmp_path / "c"), ("1.0.1", "1.0.0"))  # só o parent é novo: a lib fica na versão que o serviço já usa
     assert v == {"demo-parent": "1.0.1", "demo-lib": "1.0.0"}
@@ -582,7 +582,7 @@ def test_trial_release_round_runs_only_the_plan_edits(world, monkeypatch):
     plan = {fix.LIB: [("update-parent", "-Dx")], fix.SERVICE: [("set", "-Dy")]}
     r = fix._trial(bases(world), [{"key": "release", "release": plan}], True)
     assert calls == [("plugin", "demo-lib", "update-parent", "-Dx"), ("mvn", "demo-lib", "-q", "install", False),
-                     ("plugin", "demo-service", "set", "-Dy"), ("mvn", "demo-service", "-q", "verify", False), ("scan", "demo-service")]
+                     ("plugin", "pay-query-ms", "set", "-Dy"), ("mvn", "pay-query-ms", "-q", "verify", False), ("scan", "pay-query-ms")]
     assert r["ok"] and r["osv"] == {"results": []} and r["versions"] == {"g:a": "1", ":b": "2"} and r["dir"].is_dir()
     assert not (r["dir"] / "demo-parent" / "target").exists() and (r["dir"] / "demo-lib" / "pom.xml").exists()
 
@@ -605,8 +605,8 @@ def test_trial_full_round_edits_parent_then_lib_then_service_with_patches(world,
         ("mvn", "demo-parent", "-q", "install", False),
         ("plugin", "demo-lib", "update-parent", "-DparentVersion=[1.0.1]"), ("plugin", "demo-lib", "set", "-DnewVersion=1.0.1"),
         ("mvn", "demo-lib", "-q", "install", True),  # o patch do gancho entrou antes do build, só no repositório dele
-        ("plugin", "demo-service", "update-parent", "-DparentVersion=[1.0.1]"), ("plugin", "demo-service", "set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1"),
-        ("mvn", "demo-service", "-q", "verify", False), ("scan", "demo-service"),
+        ("plugin", "pay-query-ms", "update-parent", "-DparentVersion=[1.0.1]"), ("plugin", "pay-query-ms", "set-property", "-Dproperty=demo-lib.version", "-DnewVersion=1.0.1"),
+        ("mvn", "pay-query-ms", "-q", "verify", False), ("scan", "pay-query-ms"),
     ]
     assert r["ok"]
 
@@ -617,7 +617,7 @@ def test_trial_red_build_stops_at_the_repo_that_broke(world, monkeypatch, log, i
     monkeypatch.setattr(fix, "mvn", lambda cwd, *a: (1, log, infra) if cwd.name == "demo-lib" else (0, "", False))
     r = fix._trial(bases(world), [], True)
     assert (r["ok"], r["repo"], r["kind"], r["log"]) == (False, "demo-lib", kind, log) and r["dir"].is_dir()
-    assert ("scan", "demo-service") not in calls
+    assert ("scan", "pay-query-ms") not in calls
     r = fix._trial(bases(world), [], False)
     assert r["dir"] is None
 
@@ -692,7 +692,7 @@ def test_main_writes_org_result_and_rerun_over_an_existing_out_works(world, tmp_
 def test_main_org_is_the_one_of_the_first_event(world, tmp_path, monkeypatch):
     second = sorted((world / "events").glob("*.json"))[1]
     e = json.loads(second.read_text())
-    e["data"]["repository"] = "outra-org/demo-service"
+    e["data"]["repository"] = "outra-org/pay-query-ms"
     second.write_text(json.dumps(e))
     _, result = run_main(world, tmp_path, monkeypatch, red=set())
     assert result["org"] == "open-eda-labs"

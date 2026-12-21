@@ -16,7 +16,7 @@ spec:
     arguments:
       parameters:
         - name: repository
-          value: open-eda-labs/demo-service
+          value: open-eda-labs/pay-query-ms
     securityContext:
       runAsNonRoot: true
       runAsUser: 10001
