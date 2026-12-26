@@ -1,8 +1,8 @@
-# Cópia de triage-contract@74e5512 (schemas/recommendation.yaml, sem alterações). Origem: repositório triage-contract; atualizar ao subir a tag do contrato.
+# Cópia de triage-contract@07802d1 (schemas/recommendation.yaml, sem alterações). Origem: repositório triage-contract; atualizar ao subir a tag do contrato.
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: https://open-eda-labs.github.io/triage-contract/schemas/recommendation.yaml
 title: Recommendation
-description: 'Saída da triagem read-only e do vuln fixer (D-11). Validada por um passo sem modelo antes de qualquer publicação. Guardrail por arquitetura (D-13, R-01, R-02): nenhum campo extra em nenhum nível, texto curto em uma linha, sem URL, sem markdown de link ou imagem e sem `<` ou `>`. Links nunca vêm do modelo: o workflow os monta a partir das referências estruturadas (`event`, `collector`, `query_id`, `pr_number`).'
+description: 'Saída da triagem read-only, do vuln fixer e do CI fixer (D-11, ADR-0023). Validada por um passo sem modelo antes de qualquer publicação. Guardrail por arquitetura (D-13, R-01, R-02): nenhum campo extra em nenhum nível, texto curto em uma linha, sem URL, sem markdown de link ou imagem e sem `<` ou `>`. Links nunca vêm do modelo: o workflow os monta a partir das referências estruturadas (`event`, `collector`, `query_id`, `pr_number`).'
 type: object
 additionalProperties: false
 required:
@@ -16,10 +16,11 @@ required:
   - suggested_action
 properties:
   kind:
-    description: '`triage`: recomendação read-only a partir de alerta. `vuln_fix`: resultado do vuln fixer.'
+    description: '`triage`: recomendação read-only a partir de alerta. `vuln_fix`: resultado do vuln fixer. `ci_fix`: resultado do CI fixer.'
     enum:
       - triage
       - vuln_fix
+      - ci_fix
   status:
     description: Status final. `recommended` é a recomendação read-only publicada sem escrita em sistema; `pr_opened`, `no_change` e `failed` vêm do caminho de código.
     enum:
@@ -54,7 +55,7 @@ properties:
       source:
         type: string
         maxLength: 80
-        pattern: ^/(grafana|azure-monitor|datadog|osv-scanner|dependabot)/[a-z0-9][a-z0-9.-]{0,62}$(?!\n)
+        pattern: ^/(grafana|azure-monitor|datadog|osv-scanner|dependabot|github)/[a-z0-9][a-z0-9.-]{0,62}$(?!\n)
       id:
         type: string
         minLength: 1
@@ -113,6 +114,8 @@ properties:
         maxLength: 200
   fix:
     $ref: '#/$defs/fix'
+  ci:
+    $ref: '#/$defs/ci'
 allOf:
   - if:
       required:
@@ -141,8 +144,11 @@ allOf:
             - prompt
             - model
       not:
-        required:
-          - fix
+        anyOf:
+          - required:
+              - fix
+          - required:
+              - ci
   - if:
       required:
         - kind
@@ -171,6 +177,63 @@ allOf:
           maxItems: 0
         not_enough_evidence:
           const: false
+      not:
+        required:
+          - ci
+  - if:
+      required:
+        - kind
+      properties:
+        kind:
+          const: ci_fix
+    then:
+      required:
+        - ci
+      not:
+        required:
+          - fix
+      properties:
+        status:
+          enum:
+            - pr_opened
+            - no_change
+            - failed
+        failure_reason:
+          enum:
+            - collector_error
+            - model_error
+            - output_invalid
+            - budget_exceeded
+            - timeout
+            - build_failed
+            - tests_failed
+            - publish_failed
+        hypotheses:
+          maxItems: 0
+        not_enough_evidence:
+          const: false
+  - if:
+      required:
+        - kind
+        - status
+      properties:
+        kind:
+          const: ci_fix
+        status:
+          const: pr_opened
+    then:
+      properties:
+        versions:
+          required:
+            - prompt
+            - model
+        ci:
+          required:
+            - pr_number
+            - patch_sha256
+          properties:
+            reproduced:
+              const: true
   - if:
       required:
         - kind
@@ -259,6 +322,13 @@ allOf:
                   - patch_sha256
               - required:
                   - pr_number
+        ci:
+          not:
+            anyOf:
+              - required:
+                  - patch_sha256
+              - required:
+                  - pr_number
   - if:
       required:
         - status
@@ -279,6 +349,10 @@ allOf:
     else:
       properties:
         fix:
+          not:
+            required:
+              - pr_number
+        ci:
           not:
             required:
               - pr_number
@@ -396,6 +470,30 @@ $defs:
           - clean
           - still_vulnerable
           - not_run
+      evidence:
+        type: array
+        minItems: 1
+        maxItems: 5
+        items:
+          $ref: '#/$defs/evidenceRef'
+  ci:
+    description: Resultado do CI fixer (ADR-0023). O patch fica em `/out/patch.diff`; aqui só o hash. `reproduced` false quer dizer que a falha não se repetiu no mesmo commit, e então não há PR. O link do PR é montado pelo workflow a partir do repositório do evento e de `pr_number`.
+    type: object
+    additionalProperties: false
+    required:
+      - reproduced
+      - evidence
+    properties:
+      reproduced:
+        type: boolean
+      patch_sha256:
+        type: string
+        maxLength: 64
+        pattern: ^[0-9a-f]{64}$(?!\n)
+      pr_number:
+        type: integer
+        minimum: 1
+        maximum: 999999999
       evidence:
         type: array
         minItems: 1

@@ -1,0 +1,5 @@
+{"total_count": 3, "jobs": [
+ {"id": 31000000001, "name": "lint / lint", "conclusion": "success", "steps": [{"name": "yamllint", "conclusion": "success", "number": 3}]},
+ {"id": 31000000002, "name": "go / go", "conclusion": "failure", "steps": [{"name": "Run go vet ./...", "conclusion": "success", "number": 4}, {"name": "Run go test -race ./...", "conclusion": "failure", "number": 6}]},
+ {"id": 31000000003, "name": "contract / contract", "conclusion": "skipped", "steps": []}
+]}
